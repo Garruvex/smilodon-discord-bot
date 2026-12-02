@@ -6,8 +6,10 @@
 // authorization, isolation, and lifecycle semantics.
 import { hashContent } from "../../src/application/assets/content-hash.js";
 import { memoryRelationPayload } from "../../src/application/memory/memory-relation-provenance.js";
+import { memoryClaimPayload } from "../../src/application/memory/memory-claim-provenance.js";
 import { describe, expect, it } from "vitest";
 
+import type { ContextProvenance } from "../../src/application/chat/context-provenance.js";
 import type { MemoryRepository, RelationCreateInput, RepositoryIngestInput } from "../../src/application/memory/memory.js";
 import { canRecall } from "../../src/application/memory/memory.js";
 import { CharacterCallbacks } from "../../src/application/chat/character-callbacks.js";
@@ -460,6 +462,28 @@ export function memoryRepositoryContract(
       const predicate = canRecall(memory, context, 2_000);
       const candidates = await repository.findRecallCandidates({ ...context, now: 2_000 });
       expect(candidates.memories.some((m) => m.id === memory.id)).toBe(predicate);
+    });
+
+    it("pages memories and relations that carry a v1 proof, by ID, for the graph backfill", async () => {
+      const repository = await createRepository();
+      const proof = (output: string, purpose: "memory_claim" | "relation"): ContextProvenance => ({ version: 1 as const, coverage: "complete" as const, purpose,
+        audience: { guildId: "guild", channelId: "general", userId: null }, outputHash: hashContent(output), unresolved: [],
+        dependencies: [{ guildId: "guild", channelId: "general", messageId: "m1", authorId: "alice", timestampMs: 1_000, representationHash: hashContent("m1") }] });
+      const claim = (slot: string): RepositoryIngestInput => ingestInput({ slot, statement: `likes ${slot}` });
+      const proven = await Promise.all(["a", "b", "c"].map((slot) => repository.ingest({ ...claim(slot), contextProvenance: proof(memoryClaimPayload(claim(slot)), "memory_claim") })));
+      await repository.ingest(ingestInput({ slot: "unproven", statement: "likes d" }));
+      const ids = proven.map((memory) => memory.id).sort();
+      const first = await repository.pageProofMemories!(null, 2);
+      expect(first.map((memory) => memory.id)).toEqual(ids.slice(0, 2));
+      expect((await repository.pageProofMemories!(first[1]!.id, 2)).map((memory) => memory.id)).toEqual(ids.slice(2));
+      const withProof = relationInput({ channelId: "general", toSubjectId: "bob" });
+      const payload = memoryRelationPayload(withProof)!;
+      await repository.createRelations([{ ...withProof, contextProvenance: proof(payload, "relation") }, relationInput({ channelId: "general", toSubjectId: "carol" })]);
+      const [row, ...rest] = await repository.pageProofRelations!(null, 10);
+      expect(rest).toEqual([]);
+      expect(row).toMatchObject({ guildId: "guild", channelId: "general", payload, contextProvenance: proof(payload, "relation") });
+      expect(await repository.findProofRelation!("guild", row!.id)).toEqual(row);
+      expect(await repository.findProofRelation!("other-guild", row!.id)).toBeNull();
     });
 
     it("forgetRelations: deletes only the channel's relations whose payload hashes match", async () => {

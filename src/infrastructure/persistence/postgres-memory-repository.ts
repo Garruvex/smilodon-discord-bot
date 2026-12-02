@@ -28,6 +28,7 @@ import type {
   PromoteCandidateCommand,
   RecallCandidates,
   RelatedSubject,
+  StoredRelationProof,
   RelatedSubjectsQuery,
   RelationCreateInput,
   RepositoryIngestInput,
@@ -68,6 +69,10 @@ function identityLockKey(identity: MemoryIdentity): string {
     identity.moduleId ?? "",
     identity.subjectType, identity.subjectId, identity.topic, identity.slot,
   ].join("\u0001");
+}
+
+function toRelationProof(row: typeof schema.memoryRelations.$inferSelect): StoredRelationProof {
+  return { id: row.id, guildId: row.guildId, channelId: row.channelId ?? null, createdAt: row.createdAt.getTime(), payload: memoryRelationPayload(row), contextProvenance: row.contextProvenance ?? null };
 }
 
 function toMemory(row: typeof schema.memories.$inferSelect): Memory {
@@ -736,6 +741,24 @@ export class PostgresMemoryRepository implements MemoryRepository {
   // visited subject, so a node already fully expanded is never re-queried.
   // Rows are ordered so results don't depend on physical row order — see
   // collectRelatedSubjects.
+  public async pageProofMemories(after: string | null, limit: number): Promise<readonly Memory[]> {
+    return (await this.database.select().from(schema.memories)
+      .where(and(isNotNull(schema.memories.contextProvenance), after === null ? undefined : gt(schema.memories.id, after)))
+      .orderBy(asc(schema.memories.id)).limit(limit)).map(toMemory);
+  }
+
+  public async pageProofRelations(after: string | null, limit: number): Promise<readonly StoredRelationProof[]> {
+    return (await this.database.select().from(schema.memoryRelations)
+      .where(and(isNotNull(schema.memoryRelations.contextProvenance), after === null ? undefined : gt(schema.memoryRelations.id, after)))
+      .orderBy(asc(schema.memoryRelations.id)).limit(limit)).map(toRelationProof);
+  }
+
+  public async findProofRelation(guildId: string, id: string): Promise<StoredRelationProof | null> {
+    const [row] = await this.database.select().from(schema.memoryRelations)
+      .where(and(eq(schema.memoryRelations.guildId, guildId), eq(schema.memoryRelations.id, id))).limit(1);
+    return row ? toRelationProof(row) : null;
+  }
+
   public async findRelatedSubjects(query: RelatedSubjectsQuery): Promise<readonly RelatedSubject[]> {
     const querySubjects = new Set(query.subjectIds);
     const visited = new Set<string>(query.subjectIds);

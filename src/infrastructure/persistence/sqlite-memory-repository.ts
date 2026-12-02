@@ -28,6 +28,7 @@ import type {
   PromoteCandidateCommand,
   RecallCandidates,
   RelatedSubject,
+  StoredRelationProof,
   RelatedSubjectsQuery,
   RelationCreateInput,
   RepositoryIngestInput,
@@ -43,6 +44,10 @@ import {
 // (see memory-engine.ts), identically to the Postgres path. This cap is the
 // "maximumEligibleVectorScan" ceiling from the plan's SQLite-ceiling section.
 const maxEligibleCandidates = 2_000;
+
+function toRelationProof(row: typeof schema.memoryRelations.$inferSelect): StoredRelationProof {
+  return { id: row.id, guildId: row.guildId, channelId: row.channelId ?? null, createdAt: row.createdAt.getTime(), payload: memoryRelationPayload(row), contextProvenance: row.contextProvenance ?? null };
+}
 
 function toMemory(row: typeof schema.memories.$inferSelect): Memory {
   return {
@@ -690,6 +695,24 @@ export class SqliteMemoryRepository implements MemoryRepository {
 
   // See PostgresMemoryRepository.findRelatedSubjects for the BFS rationale
   // (bounded iterative, not a recursive SQL CTE).
+  public pageProofMemories(after: string | null, limit: number): Promise<readonly Memory[]> {
+    return Promise.resolve(this.database.select().from(schema.memories)
+      .where(and(isNotNull(schema.memories.contextProvenance), after === null ? undefined : gt(schema.memories.id, after)))
+      .orderBy(asc(schema.memories.id)).limit(limit).all().map(toMemory));
+  }
+
+  public pageProofRelations(after: string | null, limit: number): Promise<readonly StoredRelationProof[]> {
+    return Promise.resolve(this.database.select().from(schema.memoryRelations)
+      .where(and(isNotNull(schema.memoryRelations.contextProvenance), after === null ? undefined : gt(schema.memoryRelations.id, after)))
+      .orderBy(asc(schema.memoryRelations.id)).limit(limit).all().map(toRelationProof));
+  }
+
+  public findProofRelation(guildId: string, id: string): Promise<StoredRelationProof | null> {
+    const row = this.database.select().from(schema.memoryRelations)
+      .where(and(eq(schema.memoryRelations.guildId, guildId), eq(schema.memoryRelations.id, id))).get();
+    return Promise.resolve(row ? toRelationProof(row) : null);
+  }
+
   public async findRelatedSubjects(query: RelatedSubjectsQuery): Promise<readonly RelatedSubject[]> {
     const querySubjects = new Set(query.subjectIds);
     const visited = new Set<string>(query.subjectIds);

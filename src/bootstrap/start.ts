@@ -17,6 +17,9 @@ import { createPersistenceServices } from "../infrastructure/persistence/persist
 import { MusicPresenceService } from "../application/music/music-presence-service.js";
 import { AuditLogService } from "../application/audit/audit-log-service.js";
 import { BirthdayAnnouncer } from "../application/birthdays/birthday-announcer.js";
+import { safeFailure } from "../application/diagnostics/chat-diagnostics.js";
+import { backfillProvenanceGraph, type LegacyReplyProofSource } from "../application/provenance/provenance-backfill.js";
+import type { MessageOriginStore } from "../application/chat/message-origin-store.js";
 import { MemberDepartureService } from "../application/members/member-departure-service.js";
 import { MemberWelcomeService } from "../application/members/member-welcome-service.js";
 import { BoostTrackingService } from "../application/members/boost-tracking-service.js";
@@ -69,6 +72,16 @@ const dependencies = createDependencies(
   persistence.messageRevocationStore,
   persistence.provenanceGraphStore,
 );
+// Imports everything written before the provenance graph existed, in the background, on every start. It is
+// idempotent, so a restart only skips what is already imported.
+{
+  const origins = persistence.messageOriginStore;
+  const backfillLogger = logger.child({ component: "provenance-backfill" });
+  void backfillProvenanceGraph({ graph: persistence.provenanceGraphStore, memories: persistence.memoryRepository,
+    origins: "pageReplyProofs" in origins ? origins as MessageOriginStore & LegacyReplyProofSource : null })
+    .then((totals) => backfillLogger.info({ ...totals }, "Provenance graph backfill finished"))
+    .catch((error: unknown) => backfillLogger.warn({ ...safeFailure(error, "operation_error") }, "Provenance graph backfill failed"));
+}
 const activityConfiguration = configuration.activity;
 activityServer = activityConfiguration?.enabled === true
   ? createActivityServer(
