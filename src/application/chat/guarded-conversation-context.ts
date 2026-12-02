@@ -62,6 +62,9 @@ export interface GuardedContextPort {
   // Committed revocations (observed Discord deletes) for messages in this channel, by ID only, so it
   // covers bot-authored messages too. Consulted before any author rule; a failed check counts as revoked.
   revoked?: (messageIds: readonly string[], signal: AbortSignal) => Promise<readonly boolean[]>;
+  // The channel's revocation revision. Every committed revocation in the channel raises it in the same
+  // transaction, so while it is unchanged nothing the graph reaches has been revoked since.
+  revocationRevision?: (signal: AbortSignal) => Promise<number>;
   // The provenance graph's admission gate. Every stored artifact (an earlier reply, a session, a claim,
   // an alias, a relation, character state) is admitted through it alone, and only together with
   // sourcesAllowed, so the messages it reaches still pass the forget and opt-out checks.
@@ -131,6 +134,8 @@ export class GuardedConversationContext {
   public get admittedActorIds(): readonly string[] { return Object.freeze([...new Set([...this.reactionActors.keys(), ...this.identityActors])]); }
   private reads = 0;
   private passes = 0;
+  // The revocation revision at the last graph recheck that passed, for skipping unchanged rechecks.
+  private graphRevision: number | null = null;
   private closed = false;
   private cache = new Map<string, Promise<GuardedContextSource | null>>();
   // Revocation answers for this phase only. validate() always asks again.
@@ -583,6 +588,19 @@ export class GuardedConversationContext {
     });
     return true;
   }
+  // Between effects, a snapshot adapter's graph recheck is skipped while the channel's revocation
+  // revision is unchanged: a revocation is the only change these passes look for, and every admission
+  // since the last recheck was decided against a state at least that new. The revision is read before
+  // the recheck, so a revocation committed during it is caught by the next pass. Effects and full
+  // validation always recheck; expiry and retraction are caught there.
+  private async graphCurrent(recheckSources: boolean): Promise<boolean> {
+    const revision = !recheckSources && this.port.revocationRevision
+      ? await this.port.revocationRevision(this.signal).catch(() => null) : null;
+    if (revision !== null && revision === this.graphRevision) return true;
+    if (!await this.graphRepliesCurrent(recheckSources)) return false;
+    if (revision !== null) this.graphRevision = revision;
+    return true;
+  }
   // Graph-admitted replies and artifacts are checked again on every use, as the revisions admitted: a
   // revocation committed since reaches them through the graph, while a newer version written meanwhile
   // (a correction, evolved drift) does not undo a use already made. With recheckSources, the messages they
@@ -939,7 +957,7 @@ export class GuardedConversationContext {
       if (await this.anyRevoked(this.revocableIds(), true)) return false;
       // A snapshot adapter re-checks forget and opt-out at effects; full validation re-checks everything
       // on every pass, the messages reached through the graph included.
-      if (!await this.graphRepliesCurrent(freshness === "effect" || !this.port.snapshotCurrent)) return false;
+      if (!await this.graphCurrent(freshness === "effect" || !this.port.snapshotCurrent)) return false;
       if (this.port.snapshotCurrent) return await this.port.snapshotCurrent(freshness === "effect", this.signal, [...this.evidence.keys()]) &&
         await this.validateResources({ resources: [...this.resources.values()] }) && this.port.policyCurrent();
       const entries = [...this.evidence];

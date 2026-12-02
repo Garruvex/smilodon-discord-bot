@@ -35,6 +35,10 @@ export class SocialChatEligibility {
   private gate: ProvenanceAdmissionGate | null = null;
   public bindProvenanceGate(gate: ProvenanceAdmissionGate): void { this.gate = gate; }
   public get provenanceGate(): ProvenanceAdmissionGate | null { return this.gate; }
+  // The channel's revocation revision; it rises with every committed revocation there.
+  public revocationRevision(guildId: string, channelId: string): Promise<number> {
+    return this.revocationStore ? this.revocationStore.revision(guildId, channelId) : Promise.reject(new Error("No revocation store bound."));
+  }
   // Committed revocations by message ID in one channel. Throws when the store fails; callers fail closed.
   public async revokedMessages(guildId: string, channelId: string, messageIds: readonly string[]): Promise<readonly boolean[]> {
     if (!this.revocationStore || !messageIds.length) return messageIds.map(() => false);

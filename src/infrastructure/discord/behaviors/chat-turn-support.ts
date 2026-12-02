@@ -247,7 +247,9 @@ export class ChatTurnSupport {
       },
       // Revocations are keyed by message alone, so they also cover the bot's own replies.
       ...(eligibility?.checksRevocations ? { revoked: (ids: readonly string[], signal: AbortSignal): Promise<readonly boolean[]> =>
-        signal.aborted ? Promise.reject(new Error("aborted")) : eligibility.revokedMessages(source.guildId!, source.channelId, ids) } : {}),
+        signal.aborted ? Promise.reject(new Error("aborted")) : eligibility.revokedMessages(source.guildId!, source.channelId, ids),
+        revocationRevision: (signal: AbortSignal): Promise<number> =>
+          signal.aborted ? Promise.reject(new Error("aborted")) : eligibility.revocationRevision(source.guildId!, source.channelId) } : {}),
       // The graph gate admits every stored artifact (earlier replies, sessions, claims, aliases, relations,
       // character state); it runs only beside sourcesAllowed. Without it none is admitted.
       ...(eligibility?.provenanceGate && eligibility.checksCitedSources ? { graph: {
