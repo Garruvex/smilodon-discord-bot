@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as schema from "../../src/infrastructure/database/sqlite-schema.js";
 import { SqliteMessageOriginStore } from "../../src/infrastructure/persistence/sqlite-message-origin-store.js";
 import { SqliteMessageRevocationStore } from "../../src/infrastructure/persistence/sqlite-message-revocation-store.js";
-import { expectV1ReadsAfterMigration, migrationsBeforeLatest, populateV1, revisionRow } from "./provenance-schema-contract.js";
+import { expectV1ReadsAfterMigration, migrationsBefore, populateV1, revisionRow } from "./provenance-schema-contract.js";
 
 const close: (() => void)[] = [];
 afterEach(() => { for (const cleanup of close.splice(0)) cleanup(); });
@@ -20,13 +20,13 @@ describe("provenance graph schema (sqlite)", () => {
   it("migrates a populated v1 database, keeps v1 reads and gives each output revision its own identity", async () => {
     const client = new Database(join(mkdtempSync(join(tmpdir(), "provenance-schema-")), "chat.sqlite")); close.push(() => client.close());
     const database = drizzle(client, { schema });
-    const { previous, latestTag } = migrationsBeforeLatest(resolve("drizzle-sqlite"));
+    const { previous, tag } = migrationsBefore(resolve("drizzle-sqlite"), "0018_");
     migrate(database, { migrationsFolder: previous });
     expect(client.prepare("SELECT name FROM sqlite_master WHERE name = 'provenance_revisions'").all()).toEqual([]);
     await populateV1((statement) => { client.exec(statement); return Promise.resolve(); }, "sqlite");
 
     migrate(database, { migrationsFolder: resolve("drizzle-sqlite") });
-    expect(latestTag).toMatch(/^0018_/u);
+    expect(tag).toMatch(/^0018_/u);
     const revocations = new SqliteMessageRevocationStore(database); const origins = new SqliteMessageOriginStore(database);
     await expectV1ReadsAfterMigration(revocations, origins);
 

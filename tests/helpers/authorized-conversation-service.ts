@@ -1,6 +1,7 @@
 import { ChatConversationService, type ChatConversationInput } from "../../src/application/chat/chat-conversation-service.js";
 import type { ChatResponse, ChatResponseObserver } from "../../src/application/chat/chat-provider.js";
 import { GuardedConfigurationContext } from "../../src/application/context/guarded-configuration-context.js";
+import { fixtureGraph, type FixtureGraph } from "./fixture-graph.js";
 import { guardedEvent, guardedFixture } from "./guarded-context-fixture.js";
 import { GuardedConversationContext, type GuardedContextSource } from "../../src/application/chat/guarded-conversation-context.js";
 
@@ -10,6 +11,8 @@ export class AuthorizedConversationService extends ChatConversationService {
   private nextSource = 0;
   private readonly sources = new Map<string, GuardedContextSource>();
   private readonly forgotten = new Map<string, number>();
+  // One graph for the service, as one production database: each delivered reply is recorded as delivered.
+  private graph: FixtureGraph | null = null;
   public override async forgetConversation(guildId: string, userId: string): Promise<void> {
     this.forgotten.set(`${guildId}:${userId}`, Date.now());
     await super.forgetConversation(guildId, userId);
@@ -51,6 +54,8 @@ export class AuthorizedConversationService extends ChatConversationService {
         sourceMessageId: human.event.messageId, provenance: origin.provenance(event.content) });
     }
     fixture.port.sourceMessageId = sourceMessageId; fixture.port.actorId = input.currentUser.id;
+    // Earlier replies are admitted through the graph, where delivery recorded them.
+    const graph = fixtureGraph(fixture, this.graph ? { shared: this.graph } : {}); this.graph ??= graph;
     const configurationContext = input.configurationContext ?? await GuardedConfigurationContext.open(
       { kind: "persona", guildId: input.guildId, ownerUserId: null },
       { text: input.personality, examples: input.examplePool, loreChunks: input.loreChunks,
@@ -65,6 +70,7 @@ export class AuthorizedConversationService extends ChatConversationService {
       this.sources.set(messageId, { event: guardedEvent(messageId, Date.now(), text, input.botUserId ?? "bot", { channelId: input.channelId }),
         origin: "chat", sourceMessageId, provenance: proof });
       fixture.sources.set(messageId, this.sources.get(messageId)!);
+      await graph.sync();
       return text;
     }, observer);
   }

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ChatSessionExchange } from "../../src/application/chat/chat-state-store.js";
 import { GuardedConversationContext, type CitedSource } from "../../src/application/chat/guarded-conversation-context.js";
-import { ProvenanceAdmissionGate, parseProvenanceReaderModes, type ProvenanceDecision, type ProvenanceReaderMode } from "../../src/application/provenance/provenance-admission.js";
+import { ProvenanceAdmissionGate, type ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { ProvenanceShadowWriter } from "../../src/application/provenance/provenance-shadow.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMessageRevocationStore } from "../../src/infrastructure/persistence/sqlite-message-revocation-store.js";
@@ -20,17 +20,16 @@ interface Session { fixture: ReturnType<typeof guardedFixture>; revocations: Sql
 
 // Alice asked a question 30 messages into a conversation; the bot answered in two parts. The exchange has
 // since left the recent window. Its proof cites all 31 messages; each delivered part is in the graph.
-async function session(modes: string, input: { graphParts?: boolean; forgotten?: (source: CitedSource) => boolean } = {}): Promise<Session> {
+async function session(input: { graphParts?: boolean; forgotten?: (source: CitedSource) => boolean } = {}): Promise<Session> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "provenance-session-"))); close.push(() => connection.close());
   const graph = new SqliteProvenanceGraphStore(connection.database);
   const revocations = new SqliteMessageRevocationStore(connection.database);
-  const gate = new ProvenanceAdmissionGate(graph, parseProvenanceReaderModes(modes));
+  const gate = new ProvenanceAdmissionGate(graph);
   const fixture = guardedFixture(guardedEvent("question", 1_000, "what did we decide?"));
   for (let index = 0; index < 30; index++) fixture.add(guardedEvent(`cited-${index}`, 100 + index, `earlier ${index}`));
   fixture.port.sourcesAllowed = vi.fn((sources: readonly CitedSource[]) => Promise.resolve(sources.map((source) => !input.forgotten?.(source))));
   fixture.port.revoked = (ids): Promise<readonly boolean[]> => revocations.revoked(ids.map((messageId) => ({ guildId: "guild", channelId: "channel", messageId })));
-  fixture.port.graph = { mode: (kind): ProvenanceReaderMode => gate.mode(kind),
-    decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
+  fixture.port.graph = { decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
   const prior = await GuardedConversationContext.open(fixture.port, { count: 40, budget: 12_000, burstIds: [] });
   const writer = new ProvenanceShadowWriter(graph);
   const parts = [["part-a", "We decided "], ["part-b", "on Friday."]] as const;
@@ -54,7 +53,7 @@ const ids = (lease: GuardedConversationContext): string[] => lease.provenance("a
 
 describe("sessions read their delivered parts through the provenance graph", () => {
   it("reuses an exchange missing from recent history, with each part as one input", async () => {
-    const { exchange, open } = await session("session=v2");
+    const { exchange, open } = await session();
     const lease = await open();
     expect(lease.history.map((event) => event.messageId)).not.toContain("part-a");
     expect(await lease.sessions([exchange])).toEqual([exchange]);
@@ -66,19 +65,11 @@ describe("sessions read their delivered parts through the provenance graph", () 
     expect(await lease.validate("effect")).toBe(true);
   });
 
-  it.each(["", "session=shadow"])("keeps the flattened v1 path with modes %j", async (modes) => {
-    const { exchange, open } = await session(modes);
+  it("excludes an exchange whose parts the graph does not have, without reading what they cite", async () => {
+    const { exchange, fixture, open } = await session({ graphParts: false });
     const lease = await open();
-    expect(await lease.sessions([exchange])).toEqual([exchange]);
-    expect(ids(lease).filter((id) => id.startsWith("cited-"))).toHaveLength(30);
-    expect(lease.provenance("answer")!.coverage).toBe("complete");
-  });
-
-  it("keeps the v1 path for parts the graph does not have", async () => {
-    const { exchange, open } = await session("session=v2", { graphParts: false });
-    const lease = await open();
-    expect(await lease.sessions([exchange])).toEqual([exchange]);
-    expect(lease.provenance("answer")!.coverage).toBe("complete");
+    expect(await lease.sessions([exchange])).toEqual([]);
+    expect(vi.mocked(fixture.port.sourcesAllowed!).mock.calls.flatMap(([cited]) => cited).some((source) => source.messageId.startsWith("cited-"))).toBe(false);
   });
 
   it.each([
@@ -89,19 +80,18 @@ describe("sessions read their delivered parts through the provenance graph", () 
     ["the original input is deleted", (s: Session): void => { s.fixture.sources.delete("question"); }],
     ["another person asks", (s: Session): void => { s.fixture.add(guardedEvent("current", 100_000, "hi", "bob")); s.fixture.port.actorId = "bob"; }],
   ])("excludes the exchange when %s", async (_label, change) => {
-    const current = await session("session=v2");
+    const current = await session();
     await Promise.resolve(change(current));
     expect(await (await current.open()).sessions([current.exchange])).toEqual([]);
   });
 
   it("excludes the exchange when an ancestor's author has been forgotten", async () => {
-    const { exchange, open } = await session("session=v2", { forgotten: (source) => source.messageId === "cited-3" });
+    const { exchange, open } = await session({ forgotten: (source) => source.messageId === "cited-3" });
     expect(await (await open()).sessions([exchange])).toEqual([]);
   });
 
-  it("re-checks the parts under the session reader when an ancestor is revoked mid-turn", async () => {
-    // reply_part stays on v1: the re-check must ask the reader kind that admitted the parts.
-    const { exchange, revocations, open } = await session("session=v2,reply_part=v1");
+  it("re-checks the parts through the graph when an ancestor is revoked mid-turn", async () => {
+    const { exchange, revocations, open } = await session();
     const lease = await open();
     expect(await lease.sessions([exchange])).toEqual([exchange]);
     expect(await lease.validate("use")).toBe(true);

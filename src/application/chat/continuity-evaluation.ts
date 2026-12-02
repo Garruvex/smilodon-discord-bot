@@ -5,14 +5,13 @@ import { z } from "zod";
 import { chatInteractions, isExplicitInteraction, type ChatInteraction } from "./chat-policy.js";
 import type { PriorAnswerAnchorMode } from "./prior-answer-anchor.js";
 
-// Phase E continuity comparison: the same frozen multi-speaker cases, model and prompt budget under
-// three ways of building a turn's history.
-export const continuityVariants = ["current", "direct", "anchor"] as const;
+// Phase E continuity comparison: the same frozen multi-speaker cases, model and prompt budget with and
+// without the prior-answer anchor. Every earlier reply is one direct input, its ancestry in the graph.
+export const continuityVariants = ["direct", "anchor"] as const;
 export type ContinuityVariant = typeof continuityVariants[number];
-export const continuityVariantSettings: Readonly<Record<ContinuityVariant, { readers: string; anchor: PriorAnswerAnchorMode; description: string }>> = {
-  current: { readers: "", anchor: "off", description: "v1 proofs: an earlier reply carries every message it cited" },
-  direct: { readers: "reply_part=v2,session=v2", anchor: "off", description: "graph ancestry: an earlier reply is one direct input" },
-  anchor: { readers: "reply_part=v2,session=v2", anchor: "on", description: "graph ancestry plus the prior-answer anchor" },
+export const continuityVariantSettings: Readonly<Record<ContinuityVariant, { anchor: PriorAnswerAnchorMode; description: string }>> = {
+  direct: { anchor: "off", description: "graph ancestry: an earlier reply is one direct input" },
+  anchor: { anchor: "on", description: "graph ancestry plus the prior-answer anchor" },
 };
 
 export const continuityScenarios = ["cross_speaker_followup", "long_gap", "ambiguous_followup", "correction", "interleaved", "dense_history", "direct_mention",
@@ -32,6 +31,7 @@ const fillerPool = z.object({ speakers: z.array(z.string().min(1)).min(1), chatt
 const thresholds = z.object({
   anchor: z.object({ followUpScenarios: z.array(z.enum(continuityScenarios)).min(1), minUseGainPoints: z.number(), maxMissedIncrease: z.number().int(),
     maxFalseInterruptionIncrease: z.number().int(), maxP95LatencyIncreasePercent: z.number() }).strict(),
+  // Frozen with version 1 against the v1-proof history, which no longer exists. Parsed, never applied.
   direct: z.object({ maxUseLossPoints: z.number(), maxMissedIncrease: z.number().int() }).strict(),
 }).strict();
 export const continuityCaseFileSchema = z.object({ version: z.number().int().positive(), frozenAt: z.string(), note: z.string(), thresholds,
@@ -161,14 +161,14 @@ export interface ContinuityVerdict { keep: boolean; reasons: string[] }
 // Applies the thresholds frozen with the cases. The anchor is kept only if it raises use of the
 // required statement on follow-up cases by the declared margin without more missed requests, more
 // interruptions or more latency than allowed.
-export function continuityVerdicts(file: ContinuityCaseFile, rows: readonly ContinuityRow[]): { anchor: ContinuityVerdict; direct: ContinuityVerdict } {
+export function continuityVerdicts(file: ContinuityCaseFile, rows: readonly ContinuityRow[]): { anchor: ContinuityVerdict } {
   const cases = new Map(file.cases.map((item) => [item.id, item]));
   const of = (variant: ContinuityVariant, scenarios?: readonly string[]): ContinuityMetrics =>
     continuityMetrics(rows.filter((row) => row.variant === variant && (!scenarios || scenarios.includes(row.scenario))), cases);
   const points = (value: number | null): number => (value ?? 0) * 100;
-  const { anchor: anchorLimits, direct: directLimits } = file.thresholds;
+  const anchorLimits = file.thresholds.anchor;
   const followUp = anchorLimits.followUpScenarios;
-  const [direct, anchored, directAll, anchoredAll, current] = [of("direct", followUp), of("anchor", followUp), of("direct"), of("anchor"), of("current")];
+  const [direct, anchored, directAll, anchoredAll] = [of("direct", followUp), of("anchor", followUp), of("direct"), of("anchor")];
   const anchorReasons: string[] = [];
   const gain = points(anchored.requiredUse) - points(direct.requiredUse);
   if (gain < anchorLimits.minUseGainPoints) anchorReasons.push(`follow-up use gain ${gain.toFixed(1)} points is below ${anchorLimits.minUseGainPoints}`);
@@ -177,15 +177,10 @@ export function continuityVerdicts(file: ContinuityCaseFile, rows: readonly Cont
   if (directAll.latencyP95Ms && anchoredAll.latencyP95Ms && (anchoredAll.latencyP95Ms / directAll.latencyP95Ms - 1) * 100 > anchorLimits.maxP95LatencyIncreasePercent)
     anchorReasons.push(`p95 latency rose more than ${anchorLimits.maxP95LatencyIncreasePercent}%`);
   if (anchoredAll.failures) anchorReasons.push(`${anchoredAll.failures} failed runs`);
-  const directReasons: string[] = [];
-  const loss = points(current.requiredUse) - points(directAll.requiredUse);
-  if (loss > directLimits.maxUseLossPoints) directReasons.push(`use fell ${loss.toFixed(1)} points against current history`);
-  if (directAll.missedExplicit - current.missedExplicit > directLimits.maxMissedIncrease) directReasons.push("more missed explicit requests than current history");
-  if (directAll.failures) directReasons.push(`${directAll.failures} failed runs`);
-  return { anchor: { keep: !anchorReasons.length, reasons: anchorReasons }, direct: { keep: !directReasons.length, reasons: directReasons } };
+  return { anchor: { keep: !anchorReasons.length, reasons: anchorReasons } };
 }
 
-// A review sheet for paired blind judgments: each case's three replies in a per-case shuffled order
+// A review sheet for paired blind judgments: each case's replies in a per-case shuffled order
 // under neutral labels, with the key kept apart.
 export function continuityBlindSheet(file: ContinuityCaseFile, rows: readonly ContinuityRow[], repeat = 1): {
   sheet: { caseId: string; context: string; final: string; replies: { label: string; text: string }[] }[]; key: Record<string, Record<string, ContinuityVariant>>;

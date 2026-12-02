@@ -23,6 +23,9 @@ export interface MessageOriginStore {
   // provenanceInputs: how each message in a durable reply proof reached the turn, for the provenance
   // graph's dual-write. Stores that do not shadow the graph ignore it.
   record(input: MessageOriginRecord, provenanceInputs?: readonly ProvenanceInput[]): Promise<void>;
+  // A session-only reply: nothing is stored durably. Stores that write the provenance graph publish its
+  // revision there with this expiry, so later turns can admit it until the session ends.
+  recordSessionGraph?(input: MessageOriginRecord, provenanceInputs: readonly ProvenanceInput[], expiresAt: number): Promise<void>;
   find(guildId: string, channelId: string, messageId: string): Promise<MessageOriginRecord | null>;
 }
 

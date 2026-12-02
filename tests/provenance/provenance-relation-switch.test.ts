@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GuardedConversationContext, type CitedSource } from "../../src/application/chat/guarded-conversation-context.js";
 import type { ProposedRelation } from "../../src/application/memory/memory.js";
 import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
-import { ProvenanceAdmissionGate, parseProvenanceReaderModes, type ProvenanceDecision, type ProvenanceReaderMode } from "../../src/application/provenance/provenance-admission.js";
+import { ProvenanceAdmissionGate, type ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { ProvenanceShadowWriter } from "../../src/application/provenance/provenance-shadow.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
@@ -27,11 +27,11 @@ interface Channel {
 
 // Alice said "Alice owes Bob, and Bob owes Carol" in one message, and later "Carol owes Dave" in another.
 // Each edge is its own graph artifact, identified by its payload.
-async function channel(modes: string): Promise<Channel> {
+async function channel(): Promise<Channel> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "provenance-relations-"))); close.push(() => connection.close());
   const graph = new SqliteProvenanceGraphStore(connection.database);
   const revocations = new SqliteMessageRevocationStore(connection.database);
-  const gate = new ProvenanceAdmissionGate(graph, parseProvenanceReaderModes(modes));
+  const gate = new ProvenanceAdmissionGate(graph);
   const repository = new SqliteMemoryRepository(connection.database); const engine = new DefaultMemoryEngine(repository);
   const writer = new ProvenanceShadowWriter(graph); const recorded: string[] = [];
   engine.observeArtifacts(async (artifact) => { recorded.push(`${artifact.kind}:${await writer.recordArtifact({ ...artifact, at: 4_500 })}`); });
@@ -40,8 +40,7 @@ async function channel(modes: string): Promise<Channel> {
   for (const id of ["bob", "carol", "dave"]) fixture.actors.set(id, { id, displayName: id, roleNames: [], kind: "human" });
   fixture.port.sourcesAllowed = vi.fn((sources: readonly CitedSource[]) => Promise.resolve(sources.map(() => true)));
   fixture.port.revoked = (ids): Promise<readonly boolean[]> => revocations.revoked(ids.map((messageId) => ({ guildId: "guild", channelId: "channel", messageId })));
-  fixture.port.graph = { mode: (kind): ProvenanceReaderMode => gate.mode(kind),
-    decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
+  fixture.port.graph = { decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
   const window = { count: 0, budget: 4_000, burstIds: [] };
   for (const [source, proposals] of [["edges", [owes("alice", "bob"), owes("bob", "carol")]], ["other", [owes("carol", "dave")]]] as const) {
     fixture.port.sourceMessageId = source;
@@ -61,7 +60,7 @@ async function channel(modes: string): Promise<Channel> {
 
 describe("relations read through the provenance graph", () => {
   it("admits each migrated edge as one graph input", async () => {
-    const { recorded, related } = await channel("relation=v2");
+    const { recorded, related } = await channel();
     expect(recorded).toEqual(["relation:published", "relation:published", "relation:published"]);
     const { subjects, lease } = await related("alice", 2);
     expect(subjects).toEqual(["bob", "carol"]);
@@ -71,7 +70,7 @@ describe("relations read through the provenance graph", () => {
   });
 
   it("hides edges whose ancestor is revoked and keeps an unrelated one", async () => {
-    const { revoke, related } = await channel("relation=v2");
+    const { revoke, related } = await channel();
     expect((await related("carol")).subjects).toEqual(["bob", "dave"]);
     await revoke("edges");
     expect((await related("carol")).subjects).toEqual(["dave"]);
@@ -79,15 +78,8 @@ describe("relations read through the provenance graph", () => {
   });
 
   it("hides an edge with an ineligible participant and keeps an unrelated one", async () => {
-    const { fixture, related } = await channel("relation=v2");
+    const { fixture, related } = await channel();
     fixture.actors.delete("bob");
     expect((await related("carol")).subjects).toEqual(["dave"]);
-  });
-
-  it("keeps the carried v1 path when relations read v1", async () => {
-    const { related } = await channel("");
-    const { subjects, lease } = await related("alice");
-    expect(subjects).toEqual(["bob"]);
-    expect(lease.provenance("Alice owes Bob.")!.dependencies.map((dependency) => dependency.messageId)).toContain("edges");
   });
 });

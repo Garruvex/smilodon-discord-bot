@@ -17,7 +17,7 @@ import {
 import type { GuardedContextPort, GuardedContextReport, GuardedContextSource } from "../application/chat/guarded-conversation-context.js";
 import { syntheticReplayConfiguration, syntheticReplaySource } from "../application/chat/synthetic-replay-context.js";
 import { createGuardedMemoryEngine } from "../application/context/guarded-memory-gateway.js";
-import { ProvenanceAdmissionGate, parseProvenanceReaderModes } from "../application/provenance/provenance-admission.js";
+import { ProvenanceAdmissionGate } from "../application/provenance/provenance-admission.js";
 import { ProvenanceShadowWriter } from "../application/provenance/provenance-shadow.js";
 import { applyGuildConfigurationUpdate, toGuildConfiguration } from "../config/guild-configuration-document.js";
 import type { GuildConfigurationProvider } from "../config/guild-configuration-provider.js";
@@ -69,7 +69,7 @@ export async function runContinuityCase(input: ContinuityRunInput): Promise<Cont
     const repository = new SqliteMemoryRepository(connection.database);
     const state = new SqliteChatStateStore(connection.database); await state.initialize();
     const graph = new SqliteProvenanceGraphStore(connection.database);
-    const gate = new ProvenanceAdmissionGate(graph, parseProvenanceReaderModes(setting.readers));
+    const gate = new ProvenanceAdmissionGate(graph);
     const writer = new ProvenanceShadowWriter(graph);
     const settings = characterSettingsSchema.parse({ enabled: true, ...input.settings,
       context: { ...input.settings?.context, priorAnswerAnchor: setting.anchor } });
@@ -113,7 +113,7 @@ export async function runContinuityCase(input: ContinuityRunInput): Promise<Cont
         // As in production with a citation policy: nobody here has forgotten anything or opted out.
         sourcesAllowed: (cited) => Promise.resolve(cited.map(() => true)),
         revoked: (ids) => Promise.resolve(ids.map(() => false)),
-        graph: { mode: (kind) => gate.mode(kind),
+        graph: {
           decide: (kind, candidates, audienceUserId) => gate.decideDetailed(kind, { guildId: continuityGuildId, channelId: continuityChannelId, audienceUserId }, candidates) },
         // Live Discord ports validate against a channel snapshot; the evaluation channel never changes
         // mid-turn, so its snapshot stays current. Without this, every check would count against the

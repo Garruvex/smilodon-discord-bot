@@ -90,20 +90,19 @@ describe("continuity scoring (E2)", () => {
     const followUps = file.cases.filter((item) => file.thresholds.anchor.followUpScenarios.includes(item.scenario));
     const all = (variant: ContinuityVariant, use: (index: number) => boolean, latencyMs = 1_000): ContinuityRow[] =>
       file.cases.map((item, index) => row(item.id, variant, { text: use(index) || !followUps.includes(item) ? item.labels.required?.any[0] ?? "hi" : "no idea", latencyMs }));
-    const winning = [...all("current", () => false), ...all("direct", () => false), ...all("anchor", () => true)];
+    const winning = [...all("direct", () => false), ...all("anchor", () => true)];
     expect(continuityVerdicts(file, winning).anchor).toEqual({ keep: true, reasons: [] });
-    const slow = [...all("current", () => false), ...all("direct", () => false), ...all("anchor", () => true, 2_000)];
+    const slow = [...all("direct", () => false), ...all("anchor", () => true, 2_000)];
     expect(continuityVerdicts(file, slow).anchor.keep).toBe(false);
-    const flat = [...all("current", () => true), ...all("direct", () => true), ...all("anchor", () => true)];
+    const flat = [...all("direct", () => true), ...all("anchor", () => true)];
     expect(continuityVerdicts(file, flat).anchor.reasons[0]).toMatch(/below 10/u);
-    expect(continuityVerdicts(file, flat).direct.keep).toBe(true);
   });
 
   it("builds a blind sheet whose labels hide the variants and whose key restores them", () => {
     const rows = continuityVariants.map((variant) => row("en-cross-ramen", variant, { text: `${variant} reply` }));
     const { sheet, key } = continuityBlindSheet(file, rows);
     expect(sheet).toHaveLength(1);
-    expect(sheet[0]!.replies.map((reply) => reply.label)).toEqual(["A", "B", "C"]);
+    expect(sheet[0]!.replies.map((reply) => reply.label)).toEqual(["A", "B"]);
     expect(JSON.stringify(sheet)).not.toMatch(/"(?:current|direct|anchor)"/u);
     for (const reply of sheet[0]!.replies) expect(reply.text).toBe(`${key["en-cross-ramen"]![reply.label]!} reply`);
   });
@@ -115,17 +114,17 @@ describe("continuity replay through the conversation service", () => {
     runContinuityCase({ file, item: cases.get(caseId)!, variant, repeat: 1, providers, personality: offlinePersona, logger: pino({ level: "silent" }) });
 
   it("gives only the anchor variant the earlier answer a cross-speaker follow-up needs", async () => {
-    const [current, direct, anchor] = await Promise.all([play("en-cross-ramen", "current"), play("en-cross-ramen", "direct"), play("en-cross-ramen", "anchor")]);
-    expect([current.contextHasRequired, direct.contextHasRequired, anchor.contextHasRequired]).toEqual([false, false, true]);
+    const [direct, anchor] = await Promise.all([play("en-cross-ramen", "direct"), play("en-cross-ramen", "anchor")]);
+    expect([direct.contextHasRequired, anchor.contextHasRequired]).toEqual([false, true]);
     expect(anchor.coverage).toMatchObject({ anchor: 2, anchorMatch: "beyond" });
     expect(anchor.request!.channelHistory[0]!.content).toContain("<@1000000000000000200> any good ramen");
     // Earlier answers seeded through the service are real, verifiable bot replies under every variant.
-    for (const result of [current, direct, anchor]) expect(result.coverage).toMatchObject({ unverifiedBot: 0, invalidatedDerived: 0 });
+    for (const result of [direct, anchor]) expect(result.coverage).toMatchObject({ unverifiedBot: 0, invalidatedDerived: 0 });
   }, 60_000);
 
   it("adds nothing when the answer is still in the window, and reproduces the frozen offline baseline", async () => {
     const rows = await Promise.all((["en-ambiguous-window", "zh-cross-ramen", "zh-dense-bot"] as const).flatMap((caseId) => continuityVariants.map((variant) => play(caseId, variant))));
-    expect(rows.filter((result) => result.caseId === "en-ambiguous-window").map((result) => result.anchorAdded)).toEqual([0, 0, 0]);
+    expect(rows.filter((result) => result.caseId === "en-ambiguous-window").map((result) => result.anchorAdded)).toEqual([0, 0]);
     const reproduced = offlineBaselineOf(rows);
     for (const [key, value] of Object.entries(reproduced)) expect(value).toEqual(baseline.rows[key]);
   }, 120_000);

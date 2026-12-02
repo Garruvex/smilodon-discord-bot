@@ -8,6 +8,7 @@ import { GuardedConversationContext } from "../../src/application/chat/guarded-c
 import { memoryClaimPayload, memoryClaimProof } from "../../src/application/memory/memory-claim-provenance.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import { freshDocument, guildId, memoryProvider } from "../helpers/settings-fixtures.js";
 import { GuardedBackgroundContext } from "../../src/application/context/guarded-background-context.js";
@@ -53,6 +54,7 @@ describe("guarded learned character sources", () => {
     const document = freshDocument(); document.features.chatbot = true; const profile = memoryProvider(document).current();
     const fixture = guardedFixture(guardedEvent("current", 4000, "hello"), { guildId, channelId: "channel" });
     fixture.add(guardedEvent("old", 1000, "thanks"));
+    memory.bindProvenanceShadow(fixtureGraph(fixture).record);
     const sourceContext = await GuardedConversationContext.open(fixture.port, { count: 10, budget: 4000, burstIds: [] });
     const input: CharacterMemoryWrite = { kind: "state", audience: "channel", ownerUserId: null, channelId: "channel", isolationChannelId: null,
       subjectType: "persona", subjectId: "character", topic: "character.mood", slot: "fast-mood", statement: "amused", status: "active",

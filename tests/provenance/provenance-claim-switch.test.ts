@@ -8,7 +8,7 @@ import { CharacterMemory, type CharacterMemoryWrite } from "../../src/applicatio
 import { GuardedConversationContext, type CitedSource } from "../../src/application/chat/guarded-conversation-context.js";
 import type { Memory, RepositoryIngestInput } from "../../src/application/memory/memory.js";
 import { memoryClaimPayload, memoryClaimProof } from "../../src/application/memory/memory-claim-provenance.js";
-import { ProvenanceAdmissionGate, parseProvenanceReaderModes, type ProvenanceDecision, type ProvenanceReaderMode } from "../../src/application/provenance/provenance-admission.js";
+import { ProvenanceAdmissionGate, type ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { ProvenanceShadowWriter } from "../../src/application/provenance/provenance-shadow.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
@@ -33,18 +33,17 @@ interface Channel {
   claim: Memory; record: (memory: Memory, inputs?: ReturnType<GuardedConversationContext["graphInputs"]>) => Promise<string>;
   revoke: (messageId: string) => Promise<unknown>; open: () => Promise<GuardedConversationContext>;
 }
-async function channel(modes: string, input: { forgotten?: (source: CitedSource) => boolean; record?: boolean } = {}): Promise<Channel> {
+async function channel(input: { forgotten?: (source: CitedSource) => boolean; record?: boolean } = {}): Promise<Channel> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "provenance-claims-"))); close.push(() => connection.close());
   const graph = new SqliteProvenanceGraphStore(connection.database);
   const revocations = new SqliteMessageRevocationStore(connection.database);
   const repository = new SqliteMemoryRepository(connection.database);
-  const gate = new ProvenanceAdmissionGate(graph, parseProvenanceReaderModes(modes));
+  const gate = new ProvenanceAdmissionGate(graph);
   const writer = new ProvenanceShadowWriter(graph);
   const fixture = guardedFixture(guardedEvent("fact-src", 1_000, "I like tea"), { guildId, channelId: "channel" });
   fixture.port.sourcesAllowed = vi.fn((sources: readonly CitedSource[]) => Promise.resolve(sources.map((source) => !input.forgotten?.(source))));
   fixture.port.revoked = (ids): Promise<readonly boolean[]> => revocations.revoked(ids.map((messageId) => ({ guildId, channelId: "channel", messageId })));
-  fixture.port.graph = { mode: (kind): ProvenanceReaderMode => gate.mode(kind),
-    decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId, channelId: "channel", audienceUserId }, candidates) };
+  fixture.port.graph = { decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId, channelId: "channel", audienceUserId }, candidates) };
   const source = await GuardedConversationContext.open(fixture.port, { count: 10, budget: 12_000, burstIds: [] });
   const claim = await repository.ingest({ ...claimInput("likes tea"), contextProvenance: source.provenance(memoryClaimPayload(claimInput("likes tea")), "memory_claim") });
   const record = async (memory: Memory, inputs = source.graphInputs()): Promise<string> =>
@@ -60,7 +59,7 @@ const listed = (lease: GuardedConversationContext): string[] => lease.provenance
 
 describe("claims read through the provenance graph", () => {
   it("retains a migrated claim as one graph input, and its edge carries a revocation to the reply built on it", async () => {
-    const { fixture, gate, writer, claim, revoke, open } = await channel("claim=v2,reply_part=v2");
+    const { fixture, gate, writer, claim, revoke, open } = await channel();
     const lease = await open();
     expect(await lease.memories([claim], true)).toEqual([expect.objectContaining({ id: claim.id })]);
     const proof = lease.provenance("Order a tea.")!;
@@ -71,7 +70,7 @@ describe("claims read through the provenance graph", () => {
     expect(lease.lineageMessageIds).toContain("fact-src");
     expect(await writer.recordReplyPart({ guildId, channelId: "channel", messageId: "bot-r", origin: "chat", contextProvenance: proof, createdAt: 3_000 } as never,
       lease.graphInputs())).toBe("published");
-    const reply = { graphKind: "reply_part" as const, artifactId: "bot-r", v1: false };
+    const reply = { graphKind: "reply_part" as const, artifactId: "bot-r" };
     expect(await gate.decide("reply_part", { guildId, channelId: "channel", audienceUserId: null }, [reply])).toEqual([true]);
     await revoke("fact-src");
     // Both the old claim and the reply derived from it fail admission.
@@ -82,7 +81,7 @@ describe("claims read through the provenance graph", () => {
   });
 
   it("admits only the version the graph holds as current after a correction", async () => {
-    const { claim, record, open } = await channel("claim=v2");
+    const { claim, record, open } = await channel();
     const correctedInput = claimInput("likes coffee");
     const writer = await open();
     const corrected: Memory = { ...claim, statement: "likes coffee", contextProvenance: writer.provenance(memoryClaimPayload(correctedInput), "memory_claim") };
@@ -91,28 +90,37 @@ describe("claims read through the provenance graph", () => {
     expect((await lease.memories([claim, corrected], true)).map((memory) => memory.statement)).toEqual(["likes coffee"]);
   });
 
-  it.each(["", "claim=shadow"])("keeps the carried v1 path with modes %j", async (modes) => {
-    const { claim, open } = await channel(modes);
+  it("does not recall a claim the graph does not have, even with a complete stored proof", async () => {
+    const { claim, open } = await channel({ record: false });
+    expect(memoryClaimProof(claim.contextProvenance, claim)).not.toBeNull();
     const lease = await open();
-    expect(await lease.memories([claim], true)).toHaveLength(1);
-    expect(listed(lease)).toContain("fact-src");
-    expect(lease.provenance("answer")!.coverage).toBe("complete");
+    expect(await lease.memories([claim], true)).toEqual([]);
+    expect(listed(lease)).not.toContain("fact-src");
   });
 
-  it("keeps the v1 path for a claim the graph does not have", async () => {
-    const { claim, open } = await channel("claim=v2", { record: false });
+  it("keeps an in-flight turn on the claim version it used when a correction lands, until a source is revoked", async () => {
+    const { claim, record, revoke, open } = await channel();
     const lease = await open();
     expect(await lease.memories([claim], true)).toHaveLength(1);
-    expect(lease.provenance("answer")!.coverage).toBe("complete");
+    // Another turn's post-processing corrects the claim while this turn is still generating.
+    const correctedInput = claimInput("likes coffee"); const writer = await open();
+    const corrected: Memory = { ...claim, statement: "likes coffee", contextProvenance: writer.provenance(memoryClaimPayload(correctedInput), "memory_claim") };
+    expect(await record(corrected, writer.graphInputs())).toBe("published");
+    expect(await lease.validate("use")).toBe(true);
+    expect(await lease.validate("effect")).toBe(true);
+    // A new turn sees only the correction.
+    expect((await (await open()).memories([claim, corrected], true)).map((memory) => memory.statement)).toEqual(["likes coffee"]);
+    await revoke("fact-src");
+    expect(await lease.validate("use")).toBe(false);
   });
 
   it("drops a migrated claim whose source author has been forgotten", async () => {
-    const { claim, open } = await channel("claim=v2", { forgotten: (source) => source.messageId === "fact-src" });
+    const { claim, open } = await channel({ forgotten: (source) => source.messageId === "fact-src" });
     expect(await (await open()).memories([claim], true)).toEqual([]);
   });
 
   it("stops the next model call when the claim's source is revoked mid-turn", async () => {
-    const { claim, revoke, open } = await channel("claim=v2");
+    const { claim, revoke, open } = await channel();
     const lease = await open();
     expect(await lease.memories([claim], true)).toHaveLength(1);
     expect(await lease.validate("use")).toBe(true);
@@ -120,8 +128,8 @@ describe("claims read through the provenance graph", () => {
     expect(await lease.validate("use")).toBe(false);
   });
 
-  it("stores a claim built on graph ancestry, hides it from v1 readers and admits it through the graph", async () => {
-    const { claim, repository, record, open } = await channel("claim=v2");
+  it("stores a claim built on graph ancestry and admits it through the graph", async () => {
+    const { claim, repository, record, open } = await channel();
     const turn = await open();
     expect(await turn.memories([claim], true)).toHaveLength(1);
     const followInput = { ...claimInput("orders tea at lunch"), slot: "lunch" };
@@ -132,10 +140,11 @@ describe("claims read through the provenance graph", () => {
     expect(await (await open()).memories([follow], true)).toHaveLength(1);
   });
 
-  it("switches the character memory caller as well", async () => {
-    const { fixture, graph, revoke, open } = await channel("claim=v2");
+  it("publishes a character memory write to the graph and recalls it through the graph", async () => {
+    const { fixture, writer, revoke, open } = await channel();
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "provenance-character-"))); close.push(() => connection.close());
     const memory = new CharacterMemory(new SqliteMemoryRepository(connection.database));
+    memory.bindProvenanceShadow((artifact) => writer.recordArtifact(artifact));
     const document = freshDocument(); document.features.chatbot = true; const profile = memoryProvider(document).current();
     const sourceContext = await GuardedConversationContext.open(fixture.port, { count: 10, budget: 12_000, burstIds: [] });
     const input: CharacterMemoryWrite = { kind: "state", audience: "channel", ownerUserId: null, channelId: "channel", isolationChannelId: null,
@@ -144,8 +153,6 @@ describe("claims read through the provenance graph", () => {
       sourceMessageId: "fact-src", sourceChannelId: "channel", assertedByUserId: null, structuredValue: { personaHash: "persona" }, sourceContext };
     const written = (await memory.write(profile, "channel", "mood", input))!;
     expect(written).not.toBeNull();
-    expect(await new ProvenanceShadowWriter(graph).recordArtifact({ kind: "claim", artifactId: written.id, proof: memoryClaimProof(written.contextProvenance, written, "graph")!,
-      inputs: sourceContext.graphInputs(), at: 6_000 })).toBe("published");
     const lease = await open();
     expect(await lease.characterMemories([written], true, 6_000)).toHaveLength(1);
     expect(lease.provenance("answer")!.unresolved).toEqual(["graph_ancestry"]);

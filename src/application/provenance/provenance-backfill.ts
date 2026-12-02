@@ -20,7 +20,7 @@ const sameProof = (a: MessageOriginRecord | null, b: MessageOriginRecord): boole
 // Imports complete, valid legacy reply proofs into the graph. Each import is conservative: the v1 list
 // cannot say which parent was immediate, so every dependency becomes a direct edge to its message and
 // the revision is marked flattened. No chain is inferred, not even from an earlier reply that is in
-// the graph now, and never from timestamps. Items that are not imported keep their v1 read path.
+// the graph now, and never from timestamps. An item that is not imported is not admitted by any reader.
 //
 // Batches are restartable: every item is idempotent, so a rerun skips what is already imported. Each
 // item is checked against its current v1 state, and a concurrent forget or newer revision wins:

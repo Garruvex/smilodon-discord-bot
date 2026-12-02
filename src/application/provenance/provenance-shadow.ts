@@ -7,8 +7,8 @@ export type ProvenanceShadowOutcome = "published" | "refused" | "skipped";
 // Records one artifact in the graph; character state uses it with its own kind and artifact ID.
 export type ProvenanceArtifactShadow = (artifact: Parameters<ProvenanceShadowWriter["recordArtifact"]>[0]) => Promise<ProvenanceShadowOutcome>;
 
-// Dual-writes the graph beside v1 proofs. v1 stays authoritative: nothing reads the graph for admission
-// yet, and a graph failure never fails or repeats the v1 write it shadows.
+// Writes the provenance graph beside each stored proof. The graph alone admits stored artifacts; a graph
+// failure never fails or repeats the write it accompanies, and the artifact is then not admitted.
 export class ProvenanceShadowWriter {
   public constructor(private readonly graph: ProvenanceGraphStore) {}
 
@@ -16,13 +16,14 @@ export class ProvenanceShadowWriter {
   // turn: a person's message as a message revision, an earlier bot reply as that reply's own revision.
   // A message the proof lists only because an earlier artifact carried it needs no edge when that
   // artifact is itself a parent here. Anything else becomes a direct edge and the revision is marked
-  // flattened, since its immediate parent is not known.
-  public async recordReplyPart(record: MessageOriginRecord, inputs: readonly ProvenanceInput[]): Promise<ProvenanceShadowOutcome> {
+  // flattened, since its immediate parent is not known. expiresAt: a session-only reply's revision, and
+  // anything later built on it, expires with the session.
+  public async recordReplyPart(record: MessageOriginRecord, inputs: readonly ProvenanceInput[], expiresAt: number | null = null): Promise<ProvenanceShadowOutcome> {
     const proof = record.contextProvenance;
     if (record.origin !== "chat" || !proof || proof.coverage !== "complete" && !graphAncestryOnly(proof) || proof.purpose && proof.purpose !== "reply" ||
         proof.audience.guildId !== record.guildId || proof.audience.channelId !== record.channelId) return "skipped";
     // A part is delivered once; a second record of it changes nothing.
-    const result = await this.publish({ kind: "reply_part", artifactId: record.messageId, proof, inputs, at: record.createdAt, version: () => Promise.resolve(1) });
+    const result = await this.publish({ kind: "reply_part", artifactId: record.messageId, proof, inputs, at: record.createdAt, version: () => Promise.resolve(1), expiresAt });
     return result === "stale" ? "skipped" : result;
   }
 
@@ -43,7 +44,7 @@ export class ProvenanceShadowWriter {
   }
 
   private async publish(artifact: { kind: ProvenanceRevisionKind; artifactId: string; proof: ContextProvenance; inputs: readonly ProvenanceInput[]; at: number;
-    version: () => Promise<number> }): Promise<ProvenanceShadowOutcome | "stale"> {
+    version: () => Promise<number>; expiresAt?: number | null }): Promise<ProvenanceShadowOutcome | "stale"> {
     const { proof } = artifact; const guildId = proof.audience.guildId; const channelId = proof.audience.channelId;
     const byId = new Map(artifact.inputs.map((input) => [input.messageId, input]));
     const dependencies = proof.dependencies;
@@ -76,7 +77,7 @@ export class ProvenanceShadowWriter {
       artifactEdges.push({ revisionId: current.revisionId, projection: projectionKey(), representationHash: input.artifact.outputHash, assetsHash: null });
     }
     const messages = await this.graph.ensureMessages(guildId, channelId,
-      asMessages.map(({ messageId, authorId, timestampMs }) => ({ messageId, authorId, timestampMs })), artifact.at);
+      asMessages.map(({ messageId, authorId, timestampMs }) => ({ messageId, authorId, timestampMs })), artifact.at, artifact.expiresAt ?? null);
     // A revoked input means this artifact is not reusable; v1 admission refuses it for the same reason.
     if (asMessages.some((dependency) => !messages.has(dependency.messageId))) return "refused";
     const edge = (revisionId: string, dependency: ContextProvenance["dependencies"][number]): ProvenanceParent => ({ revisionId,
@@ -88,21 +89,24 @@ export class ProvenanceShadowWriter {
         ...(proof.publicWeb ? { publicWeb: proof.publicWeb } : {}), ...(proof.publicTools ? { publicTools: proof.publicTools } : {}) },
       parents: [...viaReply.map((dependency) => edge(replies.get(dependency.messageId)!, dependency)),
         ...asMessages.map((dependency) => edge(messages.get(dependency.messageId)!, dependency)), ...artifactEdges],
-      publishedAt: artifact.at,
+      publishedAt: artifact.at, expiresAt: artifact.expiresAt ?? null,
     });
     if (result.status === "published") return "published";
     return result.reason === "stale_version" || result.reason === "duplicate_version" ? "stale" : "refused";
   }
 }
 
-// An origin store that also writes the graph for durable reply records it is given inputs for. Session
-// records never reach it: they go to the expiring in-memory store, so no durable edge outlives them.
+// An origin store that also writes the graph for durable reply records it is given inputs for. A
+// session-only reply is never stored here; only its graph revision is written, expiring with the session.
 export function withProvenanceShadow(store: MessageOriginStore, writer: ProvenanceShadowWriter,
   onFailure: (error: unknown) => void): MessageOriginStore {
   return {
     ...(store.invalidateContextSubject ? { invalidateContextSubject: (guildId: string, userId: string) => store.invalidateContextSubject!(guildId, userId) } : {}),
     ...(store.forgetCitingMessages ? { forgetCitingMessages: (input: { guildId: string; channelId: string; messageIds: readonly string[] }) => store.forgetCitingMessages!(input) } : {}),
     find: (guildId, channelId, messageId) => store.find(guildId, channelId, messageId),
+    recordSessionGraph: async (input, inputs, expiresAt): Promise<void> => {
+      try { await writer.recordReplyPart(input, inputs, expiresAt); } catch (error) { onFailure(error); }
+    },
     record: async (input, inputs): Promise<void> => {
       await store.record(input);
       if (!inputs) return;

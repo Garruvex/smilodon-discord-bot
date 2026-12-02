@@ -575,16 +575,20 @@ export class DefaultMemoryEngine implements MemoryEngine {
       if (memory) ingested.push(memory);
       else failed += 1;
     }
-    // A claim and each alias nested in it have their own proofs, so each is its own artifact.
-    if (input.context) await this.observe(ingested.flatMap((memory) => {
-      const claim = memoryClaimProof(memory.contextProvenance, memory, "graph");
-      const aliases = observedSubjectNames(memory).flatMap((name) => {
-        const proof = memoryAliasProof(name.contextProvenance, memory, name.value);
-        return proof ? [{ kind: "alias" as const, artifactId: `${memory.id}/${name.value}`, proof, inputs: observedInputs(input.context) }] : [];
-      });
-      return [...(claim ? [{ kind: "claim" as const, artifactId: memory.id, proof: claim, inputs: observedInputs(input.context) }] : []), ...aliases];
-    }), input.guildId);
     return { ingested, removed, rejected, failed };
+  }
+
+  // A claim and each alias nested in it have their own proofs, so each is its own artifact. They are
+  // published as each row is written: corroboration and conflict checks that follow admit stored claims,
+  // the one just written among them, through the graph alone.
+  private async observeClaim(memory: Memory, input: MemoryIngestInput): Promise<void> {
+    if (!input.context) return;
+    const claim = memoryClaimProof(memory.contextProvenance, memory, "graph");
+    const aliases = observedSubjectNames(memory).flatMap((name) => {
+      const proof = memoryAliasProof(name.contextProvenance, memory, name.value);
+      return proof ? [{ kind: "alias" as const, artifactId: `${memory.id}/${name.value}`, proof, inputs: observedInputs(input.context) }] : [];
+    });
+    await this.observe([...(claim ? [{ kind: "claim" as const, artifactId: memory.id, proof: claim, inputs: observedInputs(input.context) }] : []), ...aliases], input.guildId);
   }
 
   // Relation-specific ingest, separate from ingest() above — relations
@@ -768,8 +772,11 @@ export class DefaultMemoryEngine implements MemoryEngine {
       this.logger?.warn({ ...safeFailure(error), guildId: input.guildId }, "Memory ingest failed for one proposal");
       return null;
     }
+    await this.observeClaim(memory, input);
     if (memory.status === "candidate") {
-      memory = (await this.corroborate(memory, assertedByUserId, input.now, input.context)) ?? memory;
+      const promoted = await this.corroborate(memory, assertedByUserId, input.now, input.context);
+      // Promotion rewrites the claim's proof to cover both witnesses.
+      if (promoted) { memory = promoted; await this.observeClaim(memory, input); }
     }
     if (memory.status === "active" && memory.embedding) {
       await this.checkForConflicts(memory, input.now, input.context);

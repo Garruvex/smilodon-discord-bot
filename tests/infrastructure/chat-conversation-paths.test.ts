@@ -24,6 +24,8 @@ import { ChatTurnSupport } from "../../src/infrastructure/discord/behaviors/chat
 import { SqliteChatStateStore } from "../../src/infrastructure/persistence/sqlite-chat-state-store.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
 import { SqliteMessageOriginStore } from "../../src/infrastructure/persistence/sqlite-message-origin-store.js";
+import type { MessageOriginStore } from "../../src/application/chat/message-origin-store.js";
+import { productionProvenance, type ProductionProvenance } from "../helpers/production-provenance.js";
 import { SqliteMessageReactionWatchStore } from "../../src/infrastructure/persistence/sqlite-message-reaction-watch-store.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { decisionResponse } from "../helpers/conversation-decision-fixtures.js";
@@ -46,11 +48,12 @@ async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "inval
   reply: ReturnType<typeof vi.fn<(request: ChatRequest) => Promise<ChatResponse>>>;
   sent: { target: string; content: string }[]; reacted: string[]; source: Message;
   addMessage: (id: string, content: string, authorId?: string, at?: number, replyTo?: string) => Message; members: Map<string, GuildMember>;
-  origins: SqliteMessageOriginStore; state: SqliteChatStateStore; fetch: ReturnType<typeof vi.fn>; profiles: ReturnType<typeof memoryProvider>;
+  origins: MessageOriginStore; graph: ProductionProvenance["graph"]; state: SqliteChatStateStore; fetch: ReturnType<typeof vi.fn>; profiles: ReturnType<typeof memoryProvider>;
   client: EventEmitter; service: ChatConversationService;
 }> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "adapter-paths-")));
-  const repository = new SqliteMemoryRepository(connection.database); const origins = new SqliteMessageOriginStore(connection.database);
+  const repository = new SqliteMemoryRepository(connection.database);
+  const provenance = productionProvenance(connection.database, new SqliteMessageOriginStore(connection.database)); const origins = provenance.origins;
   const watches = new SqliteMessageReactionWatchStore(connection.database); const state = new SqliteChatStateStore(connection.database);
   const document = freshDocument(); document.branding.displayName = "Pinecone";
   Object.assign(document.features, { chatbot: true, channelHistory: historyEnabled, ambientReplies: true, reactionReplies: true, historyReactions: true, music: false });
@@ -64,7 +67,7 @@ async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "inval
   const profiles = memoryProvider(document);
   const config = { ownerUserIds: new Set<string>(), chat: null, chatDelivery: { maxGeneratedImageAggregateBytes: 1000000 } } as unknown as ApplicationConfiguration;
   const { logger, records } = captureDiagnosticLogger();
-  const eligibility = new SocialChatEligibility(config, profiles, origins, null); eligibility.bindGuardedForgetPolicy(() => Promise.resolve(false));
+  const eligibility = new SocialChatEligibility(config, profiles, origins, null); provenance.bind(eligibility);
   const members = new Map<string, GuildMember>();
   const messages = new Collection<string, Message>(); const sent: { target: string; content: string }[] = []; const reacted: string[] = [];
   const client = Object.assign(new EventEmitter(), { user: { id: botId }, isReady: (): boolean => true });
@@ -104,7 +107,7 @@ async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "inval
   const previous = await GuardedConversationContext.open(support.createContextPort(original), { count: 40, budget: 12000, burstIds: [] });
   const bot = makeMessage("answer", "Would you like the first or second option?", botId, Date.now() - gap + 1000, original.id);
   await origins.record({ messageId: bot.id, guildId, channelId, origin: "chat", sourceMessageId: original.id, createdAt: bot.createdTimestamp,
-    contextProvenance: previous.provenance(bot.content) });
+    contextProvenance: previous.provenance(bot.content) }, previous.graphInputs());
   const denied = makeMessage("private", "PRIVATE_SOURCE_TEXT", "denied", Date.now() - 500);
   members.get(denied.author.id)!.roles.cache.set("900000000000000003", { id: "900000000000000003", name: "900000000000000003" } as never);
   if (mode === "ping") makeMessage("pending", "Please explain the second option details.", actorId, Date.now() - 250);
@@ -165,7 +168,7 @@ async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "inval
       await vi.advanceTimersByTimeAsync(16000); await service.drain();
     }
   };
-  return { execute, records, decision, reply, sent, reacted, source, origins, state, fetch, profiles, addMessage: makeMessage, members, client, service };
+  return { execute, records, decision, reply, sent, reacted, source, origins, graph: provenance.graph, state, fetch, profiles, addMessage: makeMessage, members, client, service };
 }
 
 describe("production Discord adapter to effect paths", () => {
@@ -287,7 +290,9 @@ describe("production Discord adapter to effect paths", () => {
       expect(fixture.records).toContainEqual(expect.objectContaining({ event: "chat.turn.plan", context: "guarded_text", state: "ready" }));
       const stored = await fixture.origins.find(guildId, channelId, "delivered-1");
       expect(stored?.origin).toBe("chat");
-      expect(stored?.contextProvenance?.coverage).toBe("complete");
+      // The turn used the earlier reply "answer"; its sources stay in the graph, where delivery published this reply too.
+      expect(stored?.contextProvenance).toMatchObject({ coverage: "partial", unresolved: ["graph_ancestry"] });
+      expect(await fixture.graph.current(guildId, channelId, "reply_part", "delivered-1")).toMatchObject({ version: 1 });
     });
   }
   it.each(["followup", "reaction"] as const)("%s carries an approved emoji through the actual callback", async (mode) => {

@@ -62,7 +62,7 @@ export function dependencyMatchesSource(dependency: ContextProvenance["dependenc
 // Invalid/legacy provenance cannot break loading other records or become a
 // reusable proof. No raw prompt text belongs in this persisted metadata.
 // A proof whose ancestry is held by the provenance graph: its listed dependencies stop at earlier
-// graph-admitted artifacts. Only a v2 graph reader may admit it; to a v1 reader it is incomplete.
+// graph-admitted artifacts. Only the graph admits it; on its listed dependencies alone it is incomplete.
 export function graphAncestryOnly(proof: ContextProvenance): boolean {
   return proof.coverage === "partial" && proof.unresolved.length > 0 && proof.unresolved.every((entry) => entry === "graph_ancestry");
 }

@@ -10,14 +10,17 @@ import type { MessageOriginStore } from "../../src/application/chat/message-orig
 import type { MessageRevocationStore } from "../../src/application/chat/message-revocation-store.js";
 
 // A copy of a migrations folder whose journal stops before the newest migration: the v1 schema.
-export function migrationsBeforeLatest(folder: string): { previous: string; latestTag: string } {
+// A copy of the migrations folder that stops before the migration whose tag starts with prefix: the
+// schema just before the graph was added, for migrating a populated v1 database forward.
+export function migrationsBefore(folder: string, prefix: string): { previous: string; tag: string } {
   const previous = mkdtempSync(join(tmpdir(), "provenance-v1-migrations-"));
   cpSync(folder, previous, { recursive: true });
   const journalPath = join(previous, "meta", "_journal.json");
   const journal = z.object({ entries: z.array(z.object({ tag: z.string() }).passthrough()) }).passthrough().parse(JSON.parse(readFileSync(journalPath, "utf8")));
-  const latest = journal.entries.at(-1)!;
-  writeFileSync(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, -1) }));
-  return { previous, latestTag: latest.tag };
+  const index = journal.entries.findIndex((entry) => entry.tag.startsWith(prefix));
+  if (index < 0) throw new Error(`No migration starts with ${prefix}`);
+  writeFileSync(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, index) }));
+  return { previous, tag: journal.entries[index]!.tag };
 }
 
 const digest = (letter: string): string => letter.repeat(64);

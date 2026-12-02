@@ -81,6 +81,14 @@ const dependencies = createDependencies(
     origins: "pageReplyProofs" in origins ? origins as MessageOriginStore & LegacyReplyProofSource : null })
     .then((totals) => backfillLogger.info({ ...totals }, "Provenance graph backfill finished"))
     .catch((error: unknown) => backfillLogger.warn({ ...safeFailure(error, "operation_error") }, "Provenance graph backfill failed"));
+  // Session-only replies' revisions, and anything built on them, stop counting the moment they expire;
+  // this sweep deletes their rows. Hourly, and once at start.
+  const purge = (): void => {
+    void persistence.provenanceGraphStore.purgeExpired(Date.now())
+      .then((purged) => { if (purged) backfillLogger.info({ purged }, "Expired provenance revisions purged"); })
+      .catch((error: unknown) => backfillLogger.warn({ ...safeFailure(error, "operation_error") }, "Expired provenance purge failed"));
+  };
+  purge(); setInterval(purge, 60 * 60 * 1_000).unref();
 }
 const activityConfiguration = configuration.activity;
 activityServer = activityConfiguration?.enabled === true

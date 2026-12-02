@@ -1,0 +1,2 @@
+ALTER TABLE "provenance_revisions" ADD COLUMN "expires_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "provenance_revisions_expires_idx" ON "provenance_revisions" USING btree ("expires_at");

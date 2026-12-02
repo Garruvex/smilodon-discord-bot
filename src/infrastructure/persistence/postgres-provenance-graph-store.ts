@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { z } from "zod";
 
@@ -10,10 +10,13 @@ import {
   type ProvenanceAdmission, type ProvenanceAncestryCheck, type ProvenanceDescendant, type ProvenanceGraphStore, type ProvenanceMessageSource, type ProvenanceParent, type ProvenancePublication, type ProvenancePublishResult, type ProvenanceRevisionKind,
 } from "../../application/provenance/provenance-graph.js";
 import * as schema from "../database/schema.js";
-import { ancestorCountQuery, ancestorMessagesQuery, currentDescendantsQuery, toAncestorMessages, toDescendants, ancestryCountsQuery, ancestryProblemsQuery, ancestryRevokedQuery, toAdmissions, checkAncestry, checkParents, newMessageRevisions, revisionValues, uniqueParents, type ParentRow } from "./provenance-graph-shared.js";
+import { ancestorCountQuery, ancestorMessagesQuery, currentDescendantsQuery, toAncestorMessages, toDescendants, ancestryCountsQuery, ancestryProblemsQuery, ancestryRevokedQuery, toAdmissions, checkAncestry, checkParents, inheritedExpiry, newMessageRevisions, requestedExpiry, revisionValues, uniqueParents, type ParentRow } from "./provenance-graph-shared.js";
 
 const countRow = z.object({ visited: z.coerce.number() });
 const problemsRow = z.object({ unpublished: z.coerce.number(), revoked: z.coerce.number() });
+
+// A revision past its expiry no longer counts for any reader, whether or not it has been purged yet.
+const unexpired = (now: number): SQL | undefined => or(isNull(schema.provenanceRevisions.expiresAt), gt(schema.provenanceRevisions.expiresAt, new Date(now)));
 
 export class PostgresProvenanceGraphStore implements ProvenanceGraphStore {
   public constructor(private readonly database: PostgresJsDatabase<typeof schema>) {}
@@ -32,7 +35,7 @@ export class PostgresProvenanceGraphStore implements ProvenanceGraphStore {
         const rows: ParentRow[] = [];
         for (const chunk of chunked([...new Set(parents.map((parent) => parent.revisionId))])) {
           rows.push(...await transaction.select({ id: schema.provenanceRevisions.id, guildId: schema.provenanceRevisions.guildId, channelId: schema.provenanceRevisions.channelId,
-            state: schema.provenanceRevisions.state, ordinal: schema.provenanceRevisions.ordinal }).from(schema.provenanceRevisions)
+            state: schema.provenanceRevisions.state, ordinal: schema.provenanceRevisions.ordinal, expiresAt: schema.provenanceRevisions.expiresAt }).from(schema.provenanceRevisions)
             .where(inArray(schema.provenanceRevisions.id, chunk)));
         }
         checkParents({ ...input, parents }, rows, ordinal);
@@ -43,7 +46,7 @@ export class PostgresProvenanceGraphStore implements ProvenanceGraphStore {
             eq(schema.provenanceRevisions.kind, input.kind), eq(schema.provenanceRevisions.artifactId, input.artifactId), eq(schema.provenanceRevisions.version, input.version))).limit(1);
         if (existing) throw new ProvenancePublicationRefused("duplicate_version");
         const id = randomUUID();
-        await transaction.insert(schema.provenanceRevisions).values(revisionValues(input, id, ordinal));
+        await transaction.insert(schema.provenanceRevisions).values(revisionValues(input, id, ordinal, inheritedExpiry(input, rows)));
         for (const chunk of chunked(parents)) {
           await transaction.insert(schema.provenanceEdges).values(chunk.map((parent) => ({ childId: id, parentId: parent.revisionId, projection: parent.projection,
             representationHash: parent.representationHash, assetsHash: parent.assetsHash ?? null })));
@@ -61,7 +64,8 @@ export class PostgresProvenanceGraphStore implements ProvenanceGraphStore {
     }
   }
 
-  public async ensureMessages(guildId: string, channelId: string, messages: readonly ProvenanceMessageSource[], at: number): Promise<ReadonlyMap<string, string>> {
+  public async ensureMessages(guildId: string, channelId: string, messages: readonly ProvenanceMessageSource[], at: number, expiresAt: number | null = null): Promise<ReadonlyMap<string, string>> {
+    const expiry = requestedExpiry(expiresAt); const revisions = schema.provenanceRevisions;
     const unique = [...new Map(messages.map((message) => [message.messageId, message])).values()];
     const scopes = schema.messageRevocationScopes; const current = schema.provenanceCurrent;
     return this.database.transaction(async (transaction) => {
@@ -76,7 +80,13 @@ export class PostgresProvenanceGraphStore implements ProvenanceGraphStore {
         for (const row of await transaction.select({ messageId: schema.messageRevocations.messageId }).from(schema.messageRevocations).where(and(eq(schema.messageRevocations.guildId, guildId),
           eq(schema.messageRevocations.channelId, channelId), inArray(schema.messageRevocations.messageId, chunk)))) revoked.add(row.messageId);
       }
-      const created = newMessageRevisions(guildId, channelId, unique.filter((message) => !found.has(message.messageId) && !revoked.has(message.messageId)), base, at);
+      // A message revision lives as long as its longest-lived user: a durable one clears its expiry, an
+      // expiring one only ever extends it. Children took their expiry when published and keep it.
+      for (const chunk of chunked([...found.values()])) {
+        await transaction.update(revisions).set({ expiresAt: expiry }).where(and(inArray(revisions.id, chunk),
+          expiry ? lt(revisions.expiresAt, expiry) : isNotNull(revisions.expiresAt)));
+      }
+      const created = newMessageRevisions(guildId, channelId, unique.filter((message) => !found.has(message.messageId) && !revoked.has(message.messageId)), base, at, expiry);
       for (const chunk of chunked(created)) {
         await transaction.insert(schema.provenanceRevisions).values(chunk.map((entry) => entry.revision));
         await transaction.insert(current).values(chunk.map((entry) => entry.pointer));
@@ -93,7 +103,7 @@ export class PostgresProvenanceGraphStore implements ProvenanceGraphStore {
     for (const chunk of chunked([...new Set(artifactIds)])) {
       for (const row of await this.database.select({ artifactId: current.artifactId, revisionId: current.revisionId, outputHash: revision.outputHash }).from(current)
         .innerJoin(revision, eq(revision.id, current.revisionId)).where(and(eq(current.guildId, guildId), eq(current.channelId, channelId), eq(current.kind, kind),
-          inArray(current.artifactId, chunk)))) found.set(row.artifactId, { revisionId: row.revisionId, outputHash: row.outputHash });
+          inArray(current.artifactId, chunk), unexpired(Date.now())))) found.set(row.artifactId, { revisionId: row.revisionId, outputHash: row.outputHash });
     }
     return found;
   }
@@ -107,10 +117,17 @@ export class PostgresProvenanceGraphStore implements ProvenanceGraphStore {
   public async currentMany(guildId: string, channelId: string, kind: ProvenanceRevisionKind, artifactIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
     const current = schema.provenanceCurrent; const found = new Map<string, string>();
     for (const chunk of chunked([...new Set(artifactIds)])) {
-      for (const row of await this.database.select({ artifactId: current.artifactId, revisionId: current.revisionId }).from(current).where(and(eq(current.guildId, guildId),
-        eq(current.channelId, channelId), eq(current.kind, kind), inArray(current.artifactId, chunk)))) found.set(row.artifactId, row.revisionId);
+      for (const row of await this.database.select({ artifactId: current.artifactId, revisionId: current.revisionId }).from(current)
+        .innerJoin(schema.provenanceRevisions, eq(schema.provenanceRevisions.id, current.revisionId)).where(and(eq(current.guildId, guildId),
+          eq(current.channelId, channelId), eq(current.kind, kind), inArray(current.artifactId, chunk), unexpired(Date.now())))) found.set(row.artifactId, row.revisionId);
     }
     return found;
+  }
+
+  public async purgeExpired(now: number): Promise<number> {
+    // Edges and current pointers go with their revision (ON DELETE CASCADE).
+    return (await this.database.delete(schema.provenanceRevisions).where(lte(schema.provenanceRevisions.expiresAt, new Date(now)))
+      .returning({ id: schema.provenanceRevisions.id })).length;
   }
 
   public async retract(guildId: string, channelId: string, kind: ProvenanceRevisionKind, artifactId: string, revisionId: string): Promise<boolean> {

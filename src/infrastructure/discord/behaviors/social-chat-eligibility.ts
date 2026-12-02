@@ -31,7 +31,7 @@ export class SocialChatEligibility {
   private revocationStore: MessageRevocationStore | null = null;
   public bindRevocations(store: MessageRevocationStore): void { this.revocationStore = store; }
   public get checksRevocations(): boolean { return this.revocationStore !== null; }
-  // The graph admission gate for artifact readers; without it every reader stays on v1 proofs.
+  // The graph admission gate for artifact readers; without it no stored artifact is admitted.
   private gate: ProvenanceAdmissionGate | null = null;
   public bindProvenanceGate(gate: ProvenanceAdmissionGate): void { this.gate = gate; }
   public get provenanceGate(): ProvenanceAdmissionGate | null { return this.gate; }

@@ -7,7 +7,8 @@ import { characterSettings } from "./character-settings.js";
 import type { CharacterModuleId } from "./character-settings.js";
 import type { PersonalMemoryExtractionQueueStore } from "../context/personal-memory-extraction-queue.js";
 import { isGuardedContext, type GuardedConversationContext } from "./guarded-conversation-context.js";
-import { memoryClaimPayload } from "../memory/memory-claim-provenance.js";
+import { memoryClaimPayload, memoryClaimProof } from "../memory/memory-claim-provenance.js";
+import type { ProvenanceArtifactShadow } from "../provenance/provenance-shadow.js";
 import { SocialOutputSuppressed } from "./message-origin-store.js";
 import { isBackgroundContext, type GuardedBackgroundContext } from "../context/guarded-background-context.js";
 
@@ -41,6 +42,8 @@ export class CharacterMemory {
     private readonly coordinator: Pick<PersonalMemoryExtractionQueueStore, "runForSubject"> | null = null,
     private readonly resolveProfile: ((guildId: string) => GuildConfiguration | null) | null = null,
     private readonly canWrite: ((guildId: string, channelId: string, moduleId: CharacterModuleId) => boolean) | null = null) {}
+  private shadow: ProvenanceArtifactShadow | null = null;
+  public bindProvenanceShadow(shadow: ProvenanceArtifactShadow): void { this.shadow = shadow; }
   public async sourceEligible(memory: Memory, profile: GuildConfiguration, query: CharacterCandidateQuery): Promise<boolean> {
     if (query.sourceContext) {
       await checkSource(query.sourceContext, query.guildId, query.channelId);
@@ -140,6 +143,14 @@ export class CharacterMemory {
     const claim = { ...record, topic: `character.${moduleId}`, guildId: profile.guildId, moduleId, structuredValue };
     const contextProvenance = sourceContext?.provenance(memoryClaimPayload(claim), "memory_claim") ?? null;
     if (sourceContext && !contextProvenance) throw new SocialOutputSuppressed();
-    return this.repository.ingest({ ...claim, assertedByUserId: null, contextProvenance });
+    const written = await this.repository.ingest({ ...claim, assertedByUserId: null, contextProvenance });
+    // Stored claims are recalled only through the graph, so a sourced character claim is published there
+    // as it is committed. A failed publication leaves the claim unrecalled, never admitted without it.
+    const proof = written && sourceContext ? memoryClaimProof(written.contextProvenance, written, "graph") : null;
+    if (written && proof && sourceContext && this.shadow) {
+      await this.shadow({ kind: "claim", artifactId: written.id, proof, inputs: isGuardedContext(sourceContext) ? sourceContext.graphInputs() : "background",
+        at: written.updatedAt }).catch(() => "refused");
+    }
+    return written;
   }
 }

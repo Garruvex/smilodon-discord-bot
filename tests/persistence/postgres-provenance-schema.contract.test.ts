@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import * as schema from "../../src/infrastructure/database/schema.js";
 import { PostgresMessageOriginStore } from "../../src/infrastructure/persistence/postgres-message-origin-store.js";
 import { PostgresMessageRevocationStore } from "../../src/infrastructure/persistence/postgres-message-revocation-store.js";
-import { expectV1ReadsAfterMigration, migrationsBeforeLatest, populateV1, revisionRow } from "./provenance-schema-contract.js";
+import { expectV1ReadsAfterMigration, migrationsBefore, populateV1, revisionRow } from "./provenance-schema-contract.js";
 
 const databaseUrl = process.env.PROVENANCE_MIGRATION_TEST_DATABASE_URL;
 
@@ -21,13 +21,13 @@ describe.skipIf(!databaseUrl)("provenance graph schema (postgres)", () => {
     const client = postgres(databaseUrl!, { max: 4, onnotice: () => undefined });
     const database = drizzle(client, { schema });
     try {
-      const { previous, latestTag } = migrationsBeforeLatest(resolve("drizzle"));
+      const { previous, tag } = migrationsBefore(resolve("drizzle"), "0027_");
       await migrate(database, { migrationsFolder: previous });
       expect(await database.execute(sql`SELECT to_regclass('provenance_revisions') AS relation`)).toEqual([{ relation: null }]);
       await populateV1(async (statement) => { await database.execute(sql.raw(statement)); }, "postgres");
 
       await migrate(database, { migrationsFolder: resolve("drizzle") });
-      expect(latestTag).toMatch(/^0027_/u);
+      expect(tag).toMatch(/^0027_/u);
       await expectV1ReadsAfterMigration(new PostgresMessageRevocationStore(database), new PostgresMessageOriginStore(database));
 
       await database.insert(schema.provenanceRevisions).values([revisionRow("r1", 1, 1), revisionRow("r2", 2, 2)]);

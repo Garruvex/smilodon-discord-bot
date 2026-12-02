@@ -22,6 +22,7 @@ import type { GuildConfiguration } from "../../config/guild-configuration.js";
 import type { ChatProvider, ChatRequest, ChatResponse, ChannelHistoryMessage, StructuredCharacterProvider, PersonalMemoryExtractionAction } from "./chat-provider.js";
 import type { Memory, MemoryRepository } from "../memory/memory.js";
 import { resolveChannelMemoryMode } from "../memory/memory-channel-policy.js";
+import { memoryClaimProof } from "../memory/memory-claim-provenance.js";
 import { characterSettings, characterInactiveReason, type CharacterModuleId, type CharacterCapabilities } from "./character-settings.js";
 import { CharacterModuleRegistry, type CharacterTurn } from "./character-module-registry.js";
 import { CharacterMemory, type CharacterCandidateQuery, type CharacterMemoryWrite } from "./character-memory.js";
@@ -115,7 +116,12 @@ export class CharacterRuntime {
   // The simple participation route is optional; guilds and channels select it through the contract setting.
   // The guild's own custom emoji, read from cache; a bounded random sample joins the Unicode set per decision.
   public bindEmojiSource(source: (guildId: string) => readonly ServerEmoji[]): void { this.serverEmoji = source; }
-  public bindProvenanceShadow(shadow: ProvenanceArtifactShadow): void { this.callbacks.bindProvenanceShadow(shadow); }
+  // Stored character claims, callbacks and authored edits are recalled only through the graph, so each is
+  // published there as it is written.
+  private provenanceShadow: ProvenanceArtifactShadow | null = null;
+  public bindProvenanceShadow(shadow: ProvenanceArtifactShadow): void {
+    this.provenanceShadow = shadow; this.callbacks.bindProvenanceShadow(shadow); this.memory.bindProvenanceShadow(shadow);
+  }
   public bindSimpleDecision(service: SimpleParticipationService, instanceContract: DecisionContract): void { this.simple = service; this.instanceContract = instanceContract; }
   public capabilities(profile: GuildConfiguration, channelId: string): CharacterCapabilities {
     const participation = resolveParticipation(profile.chat.participation, channelId);
@@ -642,7 +648,12 @@ export class CharacterRuntime {
     await persona.check({ kind: "persona", guildId, ownerUserId: null });
     const replacement = authorCharacterEdit(memory, channelId, userId, statement, this.now(), persona);
     if (!replacement) return "This entry cannot be edited in that channel. Choose its original channel and an active character entry.";
-    await this.repository.ingest(replacement);
+    const written = await this.repository.ingest(replacement);
+    // An authored revision carries a complete proof: the sources of a verified entry it replaces, or none.
+    const proof = memoryClaimProof(written.contextProvenance, written);
+    if (proof && this.provenanceShadow) {
+      await this.provenanceShadow({ kind: "claim", artifactId: written.id, proof, inputs: "background", at: written.updatedAt }).catch(() => "refused");
+    }
     await persona.check({ kind: "persona", guildId, ownerUserId: null });
     return `${moduleId} entry updated.`;
   }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { continuityTerms, type PriorAnswerAnchorMode } from "../../src/application/chat/prior-answer-anchor.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 
 const window = { count: 40, budget: 12_000, burstIds: [] };
@@ -18,6 +19,7 @@ async function channel(current: string, options: { filler?: number; author?: str
   fixture.add(guardedEvent("current", 9_000, current, options.author ?? "carol", options.replyTo ? { replyToMessageId: options.replyTo } : {}));
   fixture.actors.set("carol", { id: "carol", displayName: "carol", roleNames: [], kind: "human" });
   fixture.port.sourceMessageId = "current"; fixture.port.actorId = options.author ?? "carol";
+  fixtureGraph(fixture);
   return fixture;
 }
 const open = (fixture: ReturnType<typeof guardedFixture>, mode: PriorAnswerAnchorMode): Promise<GuardedConversationContext> =>

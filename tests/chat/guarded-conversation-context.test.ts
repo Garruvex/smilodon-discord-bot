@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GuardedConversationContext, contextSourceHash, guardedAssetsHash, isGuardedContext, projectDecisionContext, type GuardedContextSource } from "../../src/application/chat/guarded-conversation-context.js";
 import { SocialOutputSuppressed } from "../../src/application/chat/message-origin-store.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import { decisionRequest } from "../helpers/conversation-decision-fixtures.js";
 
@@ -17,6 +18,7 @@ describe("guarded conversation context", () => {
   });
   it("invalidates an admitted bot origin whose source binding changes even when its visible text does not", async () => {
     const fixture = guardedFixture(guardedEvent("original", 1000, "question"));
+    fixtureGraph(fixture);
     const original = await GuardedConversationContext.open(fixture.port, policy);
     fixture.sources.set("reply", { event: guardedEvent("reply", 2000, "answer", "bot"), origin: "chat", sourceMessageId: "original", provenance: original.provenance("answer") });
     fixture.add(guardedEvent("current", 3000, "follow up", "alice", { replyToMessageId: "reply" })); fixture.port.sourceMessageId = "current";
@@ -63,6 +65,7 @@ describe("guarded conversation context", () => {
 
   it("requires an attachment-bound output origin before reusing a bot image", async () => {
     const fixture = guardedFixture(guardedEvent("question", 1000, "draw a cat"));
+    fixtureGraph(fixture);
     const prior = await GuardedConversationContext.open(fixture.port, policy);
     const assets = [{ id: "generated", contentType: "image/png", size: 10 }];
     const proof = prior.provenance("a cat")!;
@@ -80,6 +83,7 @@ describe("guarded conversation context", () => {
 
   it("preserves public search lineage through reused answers without widening protected-source access", async () => {
     const fixture = guardedFixture(guardedEvent("question", 1000, "Find public information"));
+    fixtureGraph(fixture);
     const original = await GuardedConversationContext.open(fixture.port, policy);
     original.recordPublicWebSearch([{ title: "Source", url: "https://example.com/source" }]);
     const proof = original.provenance("searched answer")!;
@@ -141,6 +145,7 @@ describe("guarded conversation context", () => {
 
   it("reuses complete bot and session text only while all original sources and actual deliveries remain valid", async () => {
     const fixture = guardedFixture(guardedEvent("question", 1000, "original question"));
+    fixtureGraph(fixture);
     const prior = await GuardedConversationContext.open(fixture.port, policy);
     const proof = prior.provenance("specific answer")!;
     expect(proof.coverage).toBe("complete"); expect(proof.dependencies[0]?.representationHash).toBe(contextSourceHash(fixture.sources.get("question")!.event));
@@ -175,6 +180,7 @@ describe("guarded conversation context", () => {
 
   it("filters reaction actors and rechecks their current eligibility", async () => {
     const fixture = guardedFixture(guardedEvent("question", 1000, "original question"));
+    fixtureGraph(fixture);
     const original = await GuardedConversationContext.open(fixture.port, policy);
     fixture.sources.set("current", { event: guardedEvent("current", 4000, "answer", "bot"), origin: "chat", provenance: original.provenance("answer") });
     fixture.port.sourceMessageId = "current"; fixture.port.actorId = null;

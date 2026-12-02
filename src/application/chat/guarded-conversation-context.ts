@@ -10,10 +10,10 @@ import type { ChatSessionExchange } from "./chat-state-store.js";
 import { budgetEligibleHistory } from "./eligible-channel-history.js";
 import { continuityScore, continuityTerms, continuityThreshold, followUpShaped, type PriorAnswerAnchorMode } from "./prior-answer-anchor.js";
 export type { PriorAnswerAnchorMode } from "./prior-answer-anchor.js";
-import { actorSourceHash, humanTextSourceHash, contextProvenanceLimits, dependencyMatchesSource, graphAncestryOnly, parseContextProvenance, parseScopedContextProvenance, type ContextProvenance } from "./context-provenance.js";
+import { actorSourceHash, humanTextSourceHash, contextProvenanceLimits, graphAncestryOnly, parseContextProvenance, parseScopedContextProvenance, type ContextProvenance } from "./context-provenance.js";
 import { SocialOutputSuppressed } from "./message-origin-store.js";
 import type { ProvenanceArtifactKind, ProvenanceInput } from "../provenance/provenance-graph.js";
-import type { ProvenanceCandidate, ProvenanceDecision, ProvenanceReaderKind, ProvenanceReaderMode } from "../provenance/provenance-admission.js";
+import type { ProvenanceCandidate, ProvenanceDecision, ProvenanceReaderKind } from "../provenance/provenance-admission.js";
 import { immutableSnapshot } from "../context/immutable-snapshot.js";
 import { isConversationSource } from "../context/conversation-source-registry.js";
 
@@ -55,22 +55,21 @@ export interface GuardedContextPort {
   // Fresh transport data for this validation phase only. Every subsequent read
   // still performs author, scope, forget and provenance checks.
   prepareValidation?: (messageIds: readonly string[], signal: AbortSignal) => Promise<void>;
-  // Checks messages a stored proof cites (a memory, or an earlier bot reply) against persistence
-  // and settings only: forget tombstones and collection opt-outs. With it, those messages are never
-  // fetched from Discord again; only the current conversation is. Without it, every cited message
-  // is re-read and compared.
+  // Checks the messages an admitted artifact reaches against persistence and settings only: forget
+  // tombstones and collection opt-outs. They are never fetched from Discord again; only the current
+  // conversation is. Without it no stored artifact is admitted.
   sourcesAllowed?: (sources: readonly CitedSource[], signal: AbortSignal) => Promise<readonly boolean[]>;
   // Committed revocations (observed Discord deletes) for messages in this channel, by ID only, so it
   // covers bot-authored messages too. Consulted before any author rule; a failed check counts as revoked.
   revoked?: (messageIds: readonly string[], signal: AbortSignal) => Promise<readonly boolean[]>;
-  // The provenance graph's per-kind admission gate. Used only together with sourcesAllowed, so the
-  // messages a graph-admitted artifact reaches still pass the same forget and opt-out checks.
+  // The provenance graph's admission gate. Every stored artifact (an earlier reply, a session, a claim,
+  // an alias, a relation, character state) is admitted through it alone, and only together with
+  // sourcesAllowed, so the messages it reaches still pass the forget and opt-out checks.
   graph?: GuardedGraphPort;
   policyCurrent(): boolean;
 }
 export interface CitedSource { messageId: string; authorId: string; timestampMs: number }
 export interface GuardedGraphPort {
-  mode(kind: ProvenanceReaderKind): ProvenanceReaderMode;
   decide(kind: ProvenanceReaderKind, candidates: readonly ProvenanceCandidate[], audienceUserId: string | null, signal: AbortSignal): Promise<readonly ProvenanceDecision[]>;
 }
 type ProofDependency = ContextProvenance["dependencies"][number];
@@ -118,8 +117,12 @@ const compact = (event: ChannelHistoryMessage): ChannelHistoryMessage => ({ ...e
 // complete text provenance only for the closed, whitelisted assembly below.
 // It is deliberately narrower than the separately planned universal gateway.
 export class GuardedConversationContext {
+  // Whether anything this turn used, directly or through an earlier reply or artifact's graph ancestry, was
+  // written by someone at or before their forget cutoff.
   public hasForgottenSource(cutoff: (userId: string) => number | undefined): boolean {
-    return [...this.evidence.values(), ...this.carried.values()].some((source) => source.timestampMs <= (cutoff(source.authorId) ?? -Infinity));
+    const ancestry = [...[...this.graphReplies].filter(([id]) => this.evidence.has(id)).flatMap(([, entry]) => entry.messages),
+      ...[...this.graphArtifacts.values()].flatMap((entry) => entry.messages)];
+    return [...this.evidence.values(), ...ancestry].some((source) => source.timestampMs <= (cutoff(source.authorId) ?? -Infinity));
   }
   public get durableWritesAllowed(): boolean { return !this.closed && this.port.persist !== false && this.port.policyCurrent(); }
   public get sharedMemoryAllowed(): boolean { return this.durableWritesAllowed && this.port.shareMemory === true; }
@@ -138,21 +141,16 @@ export class GuardedConversationContext {
   private readonly evidence = new Map<string, ChannelHistoryMessage>();
   private readonly evidenceVersions = new Map<string, string>();
   private readonly evidenceAssets = new Map<string, readonly GuardedAssetDescriptor[]>();
-  // Older messages a used proof cites, taken from the proof itself rather than fetched. They pass
-  // into this turn's own provenance as they are. Only used when the port has sourcesAllowed.
-  private readonly carried = new Map<string, ProofDependency>();
-  // How each message reached this turn, for the provenance graph: read as an input of its own, or
-  // brought in by an earlier artifact's proof ("reply:<id>", "claim:<id>", "derived:<purpose>").
-  private readonly directIds = new Set<string>();
-  private readonly carriers = new Map<string, Set<string>>();
+  // Whether each input is a person's message or an earlier bot reply, for the provenance graph.
   private readonly evidenceOrigins = new Map<string, "human" | "chat">();
   // Earlier replies admitted through the graph, with the messages they reach. Each is one direct input;
   // its ancestry stays in the graph instead of being carried into this turn's proof.
-  private readonly graphReplies = new Map<string, { kind: ProvenanceReaderKind; messages: readonly CitedSource[] }>();
+  private readonly graphReplies = new Map<string, { kind: ProvenanceReaderKind; messages: readonly CitedSource[]; revisionId?: string }>();
   private graphAncestry = false;
   // Earlier artifacts (claims, aliases, relations, character state) admitted through the graph and used,
   // keyed "<kind>:<artifact ID>". Each becomes a parent edge of what this turn builds.
-  private readonly graphArtifacts = new Map<string, { kind: ProvenanceReaderKind; graphKind: ProvenanceArtifactKind; artifactId: string; outputHash: string; messages: readonly CitedSource[] }>();
+  private readonly graphArtifacts = new Map<string, { kind: ProvenanceReaderKind; graphKind: ProvenanceArtifactKind; artifactId: string; outputHash: string;
+    messages: readonly CitedSource[]; revisionId?: string }>();
   private publicWebUsed = false;
   private readonly publicWebCitations = new Set<string>();
   private readonly publicTools = new Map<string, { name: string; outputHash: string }>();
@@ -225,17 +223,16 @@ export class GuardedConversationContext {
   }
 
   // The revocation check sits outside the source cache, so a warm snapshot cannot return a deleted message.
-  private async read(id: string, path = new Set<string>()): Promise<GuardedContextSource | null> {
-    const source = await this.readSource(id, path);
+  private async read(id: string): Promise<GuardedContextSource | null> {
+    const source = await this.readSource(id);
     return source && !await this.anyRevoked([id]) ? source : null;
   }
 
-  private async readSource(id: string, path: Set<string>): Promise<GuardedContextSource | null> {
-    if (this.closed || this.signal.aborted || path.has(id) || path.size >= guardedContextLimits.replyDepth) return null;
+  private async readSource(id: string): Promise<GuardedContextSource | null> {
+    if (this.closed || this.signal.aborted) return null;
     const cached = this.cache.get(id); if (cached) return cached;
     if (++this.reads > guardedContextLimits.sourceReads) return null;
     this.coverageReport.sourceReads = this.reads;
-    const next = new Set(path).add(id);
     const pending = (async (): Promise<GuardedContextSource | null> => {
       const raw = await this.port.read(id, this.signal).catch(() => null);
       const source = raw ? immutableSnapshot(raw) : null;
@@ -245,60 +242,47 @@ export class GuardedConversationContext {
       if (source.origin === "chat") {
         const proof = parseScopedContextProvenance(source.provenance, { guildId: this.port.guildId, channelId: this.port.channelId,
           ...(this.port.actorId ? { userId: this.port.actorId } : {}) });
-        const graph = this.port.graph && this.port.sourcesAllowed ? this.port.graph : null;
-        const mode = graph?.mode("reply_part") ?? "v1";
-        // A reply built on graph ancestry has a v1 proof that is not complete on its own; only v2 reads it.
-        const preAdmitted = this.graphReplies.has(id);
-        if (!proof || proof.purpose && proof.purpose !== "reply" || proof.coverage !== "complete" && !((mode === "v2" || preAdmitted) && graphAncestryOnly(proof))) { this.coverageReport.unverifiedBot++; return null; }
+        // The reply's own proof binds it to its text; the graph alone decides whether it may be used.
+        if (!proof || proof.purpose && proof.purpose !== "reply" || proof.coverage !== "complete" && !graphAncestryOnly(proof)) { this.coverageReport.unverifiedBot++; return null; }
         if (proof.outputHash !== hashContent(source.event.content)) { this.coverageReport.invalidatedDerived++; return null; }
         if (proof.outputAssetsHash && proof.outputAssetsHash !== guardedAssetsHash(source.assets ?? [])) return null;
-        if (!this.port.sourcesAllowed) await this.port.prepareValidation?.(proof.dependencies.filter((dependency) => dependency.guildId === this.port.guildId && dependency.channelId === this.port.channelId).map((dependency) => dependency.messageId), this.signal).catch(() => undefined);
-        if (preAdmitted) return source;
-        const v1 = proof.coverage === "complete" && await this.proofSourcesCurrent(proof, next);
-        if (graph && mode !== "v1") {
-          const [decision] = await graph.decide("reply_part", [{ graphKind: "reply_part", artifactId: id, v1 }], this.port.audienceUserId ?? null, this.signal);
-          if (decision?.source === "graph") {
-            // The graph decided: the messages it reaches still face v1's forget and opt-out checks.
-            if (!decision.admitted || !await this.citedAllowed(decision.messages)) { this.coverageReport.invalidatedDerived++; return null; }
-            this.graphReplies.set(id, { kind: "reply_part", messages: decision.messages });
-            return source;
-          }
-          if (!decision?.admitted) { this.coverageReport.invalidatedDerived++; return null; }
-        } else if (!v1) { this.coverageReport.invalidatedDerived++; return null; }
+        if (this.graphReplies.has(id)) return source;
+        // Configuration it was built on (persona, authored entries, a birthday) must still be what it was;
+        // otherwise the reply is left out here rather than failing the turn when it is validated.
+        if (!await this.validateResources(proof)) { this.coverageReport.invalidatedDerived++; return null; }
+        const graph = this.graphPort();
+        const [decision] = graph ? await graph.decide("reply_part", [{ graphKind: "reply_part", artifactId: id }], this.port.audienceUserId ?? null, this.signal).catch(() => []) : [];
+        // The messages it reaches still face the forget and opt-out checks.
+        if (!decision?.admitted || !await this.citedAllowed(decision.messages)) { this.coverageReport.invalidatedDerived++; return null; }
+        this.graphReplies.set(id, { kind: "reply_part", messages: decision.messages, ...(decision.revisionId ? { revisionId: decision.revisionId } : {}) });
       }
       return source;
     })();
     this.cache.set(id, pending); return pending;
   }
 
-  // carriers: the earlier artifacts whose proofs supply this message; none when it is an input itself.
-  private async retain(id: string, carriers: readonly string[] = []): Promise<ChannelHistoryMessage | null> {
+  private async retain(id: string): Promise<ChannelHistoryMessage | null> {
     const source = await this.read(id); if (!source) { this.coverageReport.omitted++; return null; }
-    const add = async (item: GuardedContextSource, via: readonly string[]): Promise<boolean> => {
+    const add = async (item: GuardedContextSource): Promise<boolean> => {
       this.evidenceOrigins.set(item.event.messageId, item.origin === "chat" ? "chat" : "human");
-      if (via.length) for (const carrier of via) this.addCarrier(item.event.messageId, carrier); else this.directIds.add(item.event.messageId);
       if (this.evidence.has(item.event.messageId)) {
         if (this.evidenceVersions.get(item.event.messageId) !== sourceVersion(item)) throw new SocialOutputSuppressed();
         this.evidenceAssets.set(item.event.messageId, immutableSnapshot(item.assets ?? []));
         return true;
       }
-      // Carried citations share the proof's dependency limit, so a message already carried costs nothing more.
-      if (!this.carried.has(item.event.messageId) && this.dependencyCount() >= guardedContextLimits.dependencies) return false;
+      if (this.evidence.size >= guardedContextLimits.dependencies) return false;
+      // An earlier reply is one input; its ancestry stays in the graph.
+      if (item.origin === "chat" && !this.graphReplies.has(item.event.messageId)) return false;
       this.evidence.set(item.event.messageId, item.event);
       this.evidenceVersions.set(item.event.messageId, sourceVersion(item));
       this.evidenceAssets.set(item.event.messageId, immutableSnapshot(item.assets ?? []));
-      if (item.origin === "chat" && this.graphReplies.has(item.event.messageId)) this.graphAncestry = true;
-      else if (item.origin === "chat" && this.port.sourcesAllowed) { if (!this.carry(item.provenance!.dependencies, `reply:${item.event.messageId}`)) return false; }
-      else if (item.origin === "chat") for (const dependency of item.provenance!.dependencies) {
-        const original = await this.read(dependency.messageId); if (!original || !await add(original, [`reply:${item.event.messageId}`])) return false;
-        if (dependency.assetsHash) this.assetDependencies.set(dependency.messageId, dependency.assetsHash);
-      }
+      if (item.origin === "chat") this.graphAncestry = true;
       if (item.provenance && !await this.retainActors(item.provenance)) return false;
       for (const entry of item.provenance?.resources ?? []) this.resources.set(`${entry.kind}:${entry.id}`, entry);
       return true;
     };
     const before = new Set(this.evidence.keys());
-    if (!await add(source, carriers)) {
+    if (!await add(source)) {
       for (const key of this.evidence.keys()) if (!before.has(key)) { this.evidence.delete(key); this.evidenceVersions.delete(key); this.evidenceAssets.delete(key); }
       this.coverageReport.omitted++; return null;
     }
@@ -478,11 +462,10 @@ export class GuardedConversationContext {
       const selected: ChatSessionExchange[] = [];
       if (!this.port.actorId || this.sourceEvent?.type === "reaction_snapshot") return selected;
       const actorId = this.port.actorId;
-      const graphMode = this.port.graph && this.port.sourcesAllowed ? this.port.graph.mode("session") : "v1";
       const candidates = exchanges.slice(-4).flatMap((exchange) => {
         const proof = parseScopedContextProvenance(exchange.contextProvenance, { guildId: this.port.guildId, channelId: this.port.channelId, userId: actorId });
         const sourceId = exchange.user.sourceMessageId; const deliveryIds = exchange.assistant.messageIds;
-        if (proof ? proof.purpose && proof.purpose !== "reply" || proof.coverage !== "complete" && !(graphMode === "v2" && graphAncestryOnly(proof)) ||
+        if (proof ? proof.purpose && proof.purpose !== "reply" || proof.coverage !== "complete" && !graphAncestryOnly(proof) ||
             proof.outputHash !== hashContent(exchange.assistant.content)
           : exchange.contextProvenance != null || this.port.retention !== "session") return [];
         if (!sourceId || !deliveryIds?.length || deliveryIds.length > 32 || new Set(deliveryIds).size !== deliveryIds.length ||
@@ -490,17 +473,16 @@ export class GuardedConversationContext {
         return [{ exchange, proof, sourceId, deliveryIds }];
       });
       if (!candidates.length) return selected;
-      await this.port.prepareValidation?.([...new Set([this.sourceCurrent.messageId, ...candidates.flatMap(({ proof, sourceId, deliveryIds }) =>
-        [sourceId, ...deliveryIds, ...(proof?.dependencies.map((dependency) => dependency.messageId) ?? [])])])], this.signal);
+      // Only the exchange itself is read. The messages its proof cites are reached through the graph.
+      await this.port.prepareValidation?.([...new Set([this.sourceCurrent.messageId, ...candidates.flatMap(({ sourceId, deliveryIds }) => [sourceId, ...deliveryIds])])], this.signal);
       for (const { exchange, proof, sourceId, deliveryIds } of candidates) {
         const human = await this.read(sourceId);
         if (!human || human.origin !== "human" || human.event.authorId !== this.port.actorId || !human.event.content.startsWith(exchange.user.content)) continue;
-        // v1 checks the proof's flattened sources. Once the graph decides, the delivered parts carry the
-        // exchange's ancestry instead: each part is one input, checked through its own graph revision.
-        const v1 = proof ? proof.coverage === "complete" && await this.proofSourcesCurrent(proof) : true;
-        const route = proof && graphMode !== "v1" ? await this.admitThroughGraph("session", deliveryIds, v1) : "v1";
-        if (route === "rejected") continue;
-        let valid = route === "graph" || v1;
+        // The delivered parts carry the exchange's ancestry: each part is one input, admitted through its
+        // own graph revision under the session reader. A session-only exchange stores no proof; its parts'
+        // revisions, which expire with the session, are what admit it.
+        if (proof && !await this.validateResources(proof) || !await this.admitThroughGraph("session", deliveryIds)) continue;
+        let valid = true;
         let delivered = "";
         let lastTime = -Infinity;
         for (const id of deliveryIds) {
@@ -511,8 +493,6 @@ export class GuardedConversationContext {
         }
         const normalized = (value: string): string => value.replace(/\s+/gu, "");
         if (!valid || !normalized(delivered).includes(normalized(exchange.assistant.content))) continue;
-        const deliveryCarriers = deliveryIds.map((id) => `reply:${id}`);
-        if (route === "v1") for (const id of proof?.dependencies.map((source) => source.messageId) ?? []) if (!await this.retain(id, deliveryCarriers)) valid = false;
         for (const id of [...deliveryIds, sourceId]) if (!await this.retain(id)) valid = false;
         if (valid) {
           if (proof && !await this.retainActors(proof)) continue;
@@ -528,30 +508,6 @@ export class GuardedConversationContext {
     }, "sessions");
   }
 
-  // Distinct messages the reply's proof will list: evidence plus carried citations not also read as evidence.
-  private dependencyCount(): number {
-    let count = this.evidence.size;
-    for (const id of this.carried.keys()) if (!this.evidence.has(id)) count++;
-    return count;
-  }
-  private addCarrier(messageId: string, carrier: string): void {
-    const known = this.carriers.get(messageId);
-    if (known) known.add(carrier); else this.carriers.set(messageId, new Set([carrier]));
-  }
-  // Adds the messages a used proof cites, all or none, without fetching them. carrier names that proof.
-  private carry(dependencies: readonly ProofDependency[], carrier: string): boolean {
-    const added = dependencies.filter((dependency) => !this.evidence.has(dependency.messageId) && !this.carried.has(dependency.messageId));
-    if (this.dependencyCount() + new Set(added.map((dependency) => dependency.messageId)).size > guardedContextLimits.dependencies) return false;
-    for (const dependency of added) this.carried.set(dependency.messageId, dependency);
-    for (const dependency of dependencies) this.addCarrier(dependency.messageId, carrier);
-    // A message carried only as summary text and now also used as conversation keeps the conversational
-    // entry, so a Discord delete still reaches this turn and everything derived from it.
-    for (const dependency of dependencies) {
-      const prior = this.carried.get(dependency.messageId);
-      if (prior && backgroundOnly(prior) && !backgroundOnly(dependency)) this.carried.set(dependency.messageId, dependency);
-    }
-    return true;
-  }
   // Whether any of these messages has a committed revocation. fresh skips this phase's answers.
   private async anyRevoked(ids: readonly string[], fresh = false): Promise<boolean> {
     if (!this.port.revoked) return false;
@@ -564,103 +520,101 @@ export class GuardedConversationContext {
     pending.forEach((id, index) => this.revocations.set(id, answers[index]!));
     return answers.some(Boolean);
   }
-  // Answers revocations and cited-source checks for many claims at once, so the per-claim checks that
+  // Answers the forget and opt-out checks for many cited messages at once, so the per-artifact checks that
   // follow read this phase's memo instead of one round trip each. A failed batch leaves nothing in the
-  // memo, and the per-claim checks then ask again and fail closed on their own.
-  private async primeSourceChecks(proofs: readonly ContextProvenance[]): Promise<void> {
-    const dependencies = proofs.flatMap((proof) => proof.dependencies)
-      .filter((dependency) => dependency.guildId === this.port.guildId && dependency.channelId === this.port.channelId);
-    if (this.port.revoked) {
-      const pending = [...new Set(dependencies.filter((dependency) => !backgroundOnly(dependency)).map((dependency) => dependency.messageId))]
-        .filter((id) => !this.revocations.has(id));
-      for (const chunk of chunk512(pending)) {
-        const answers = await this.port.revoked(chunk, this.signal).catch(() => null);
-        if (!answers || answers.length !== chunk.length || answers.some((answer) => typeof answer !== "boolean")) break;
-        chunk.forEach((id, index) => this.revocations.set(id, answers[index]!));
-      }
-    }
-    if (this.port.sourcesAllowed) {
-      const pending = [...new Map(dependencies.map(({ messageId, authorId, timestampMs }) => [citedKey({ messageId, authorId, timestampMs }), { messageId, authorId, timestampMs }])).entries()]
-        .filter(([key]) => !this.citedAnswers.has(key));
-      for (const chunk of chunk512(pending)) {
-        const answers = await this.port.sourcesAllowed(chunk.map(([, cited]) => cited), this.signal).catch(() => null);
-        if (!answers || answers.length !== chunk.length) break;
-        chunk.forEach(([key], index) => this.citedAnswers.set(key, answers[index] === true));
-      }
+  // memo, and the per-artifact checks then ask again and fail closed on their own.
+  private async primeCited(cited: readonly CitedSource[]): Promise<void> {
+    if (!this.port.sourcesAllowed) return;
+    const pending = [...new Map(cited.map(({ messageId, authorId, timestampMs }) => [citedKey({ messageId, authorId, timestampMs }), { messageId, authorId, timestampMs }])).entries()]
+      .filter(([key]) => !this.citedAnswers.has(key));
+    for (const chunk of chunk512(pending)) {
+      const answers = await this.port.sourcesAllowed(chunk.map(([, item]) => item), this.signal).catch(() => null);
+      if (!answers || answers.length !== chunk.length) break;
+      chunk.forEach(([key], index) => this.citedAnswers.set(key, answers[index] === true));
     }
   }
   // Whether every cited message passes forget tombstones and opt-outs, asking only for what this phase
   // has not answered yet.
   private async citedAllowed(cited: readonly CitedSource[]): Promise<boolean> {
+    if (!this.port.sourcesAllowed) return false;
     const pending = [...new Map(cited.map((item) => [citedKey(item), item])).entries()].filter(([key]) => !this.citedAnswers.has(key));
     if (pending.length) {
-      const answers = await this.port.sourcesAllowed!(pending.map(([, item]) => item), this.signal);
+      const answers = await this.port.sourcesAllowed(pending.map(([, item]) => item), this.signal);
       if (answers.length !== pending.length) return false;
       pending.forEach(([key], index) => this.citedAnswers.set(key, answers[index] === true));
     }
     return cited.every((item) => this.citedAnswers.get(citedKey(item)) === true);
   }
+  // The graph port, usable only together with the forget and opt-out checks. Without both, no stored
+  // artifact is admitted.
+  private graphPort(): GuardedGraphPort | null {
+    return this.port.graph && this.port.sourcesAllowed ? this.port.graph : null;
+  }
   // One batched graph decision per reader kind, keyed by artifactKey: two versions of one artifact are
   // separate candidates, and only the one the graph holds as current can be admitted.
-  private async decideArtifacts(kind: ProvenanceReaderKind, graphKind: ProvenanceArtifactKind, items: readonly { artifactId: string; outputHash: string; v1: boolean }[]):
+  private async decideArtifacts(kind: ProvenanceReaderKind, graphKind: ProvenanceArtifactKind, items: readonly { artifactId: string; outputHash: string }[]):
     Promise<ReadonlyMap<string, ProvenanceDecision>> {
     const decided = new Map<string, ProvenanceDecision>();
-    if (!this.port.graph || !items.length) return decided;
+    const graph = this.graphPort();
+    if (!graph || !items.length) return decided;
     const unique = [...new Map(items.map((item) => [artifactKey(item.artifactId, item.outputHash), item])).values()];
-    const decisions = await this.port.graph.decide(kind, unique.map((item) => ({ graphKind, ...item })), this.port.audienceUserId ?? null, this.signal)
-      .catch(() => unique.map((): ProvenanceDecision => ({ admitted: false, source: "graph", messages: [] })));
-    unique.forEach((item, index) => decided.set(artifactKey(item.artifactId, item.outputHash), decisions[index] ?? { admitted: false, source: "graph", messages: [] }));
+    const decisions = await graph.decide(kind, unique.map((item) => ({ graphKind, ...item })), this.port.audienceUserId ?? null, this.signal)
+      .catch(() => unique.map((): ProvenanceDecision => ({ admitted: false, messages: [] })));
+    unique.forEach((item, index) => decided.set(artifactKey(item.artifactId, item.outputHash), decisions[index] ?? { admitted: false, messages: [] }));
     return decided;
   }
-  private useGraphArtifact(kind: ProvenanceReaderKind, graphKind: ProvenanceArtifactKind, artifactId: string, outputHash: string, messages: readonly CitedSource[]): void {
-    this.graphArtifacts.set(`${graphKind}:${artifactId}`, { kind, graphKind, artifactId, outputHash, messages });
+  private useGraphArtifact(kind: ProvenanceReaderKind, graphKind: ProvenanceArtifactKind, artifactId: string, outputHash: string, decision: ProvenanceDecision): void {
+    this.graphArtifacts.set(`${graphKind}:${artifactId}`, { kind, graphKind, artifactId, outputHash, messages: decision.messages,
+      ...(decision.revisionId ? { revisionId: decision.revisionId } : {}) });
     this.graphAncestry = true;
   }
-  // Delivered replies admitted together through the graph for one reader kind. "graph": every reply is
-  // in the graph and admitted, and the messages they reach pass forget and opt-out. "v1": some reply has
-  // no graph revision (or the kind is in shadow), so the caller keeps its v1 path. "rejected": the graph
-  // refused one of them.
-  private async admitThroughGraph(kind: ProvenanceReaderKind, ids: readonly string[], v1: boolean): Promise<"graph" | "v1" | "rejected"> {
-    if (!this.port.graph || !this.port.sourcesAllowed || !ids.length) return "v1";
-    const decisions = await this.port.graph.decide(kind, ids.map((artifactId) => ({ graphKind: "reply_part" as const, artifactId, v1 })),
+  // Delivered replies admitted together through the graph for one reader kind: every reply has a current
+  // graph revision the graph admits, and the messages they reach pass forget and opt-out.
+  private async admitThroughGraph(kind: ProvenanceReaderKind, ids: readonly string[]): Promise<boolean> {
+    const graph = this.graphPort();
+    if (!graph || !ids.length) return false;
+    const decisions = await graph.decide(kind, ids.map((artifactId) => ({ graphKind: "reply_part" as const, artifactId })),
       this.port.audienceUserId ?? null, this.signal).catch(() => null);
-    if (!decisions || decisions.length !== ids.length) return "rejected";
-    if (decisions.some((decision) => decision.source === "v1")) return "v1";
-    if (decisions.some((decision) => !decision.admitted) || !await this.citedAllowed(decisions.flatMap((decision) => decision.messages))) return "rejected";
-    ids.forEach((id, index) => { if (!this.graphReplies.has(id)) this.graphReplies.set(id, { kind, messages: decisions[index]!.messages }); });
-    return "graph";
+    if (!decisions || decisions.length !== ids.length || decisions.some((decision) => !decision.admitted) ||
+        !await this.citedAllowed(decisions.flatMap((decision) => decision.messages))) return false;
+    ids.forEach((id, index) => {
+      const { messages, revisionId } = decisions[index]!;
+      if (!this.graphReplies.has(id)) this.graphReplies.set(id, { kind, messages, ...(revisionId ? { revisionId } : {}) });
+    });
+    return true;
   }
-  // Graph-admitted replies are checked again on every use: a revocation committed since reaches them
-  // through the graph. At an effect, the messages they reach face the forget and opt-out checks afresh.
-  private async graphRepliesCurrent(effect: boolean): Promise<boolean> {
+  // Graph-admitted replies and artifacts are checked again on every use, as the revisions admitted: a
+  // revocation committed since reaches them through the graph, while a newer version written meanwhile
+  // (a correction, evolved drift) does not undo a use already made. With recheckSources, the messages they
+  // reach face the forget and opt-out checks afresh.
+  private async graphRepliesCurrent(recheckSources: boolean): Promise<boolean> {
+    const pinned = (revisionId: string | undefined): { revisionId?: string } => revisionId ? { revisionId } : {};
     const used: { kind: ProvenanceReaderKind; candidate: ProvenanceCandidate }[] = [...this.graphReplies].filter(([id]) => this.evidence.has(id))
-      .map(([artifactId, entry]) => ({ kind: entry.kind, candidate: { graphKind: "reply_part", artifactId, v1: false } }));
-    for (const entry of this.graphArtifacts.values()) used.push({ kind: entry.kind, candidate: { graphKind: entry.graphKind, artifactId: entry.artifactId, v1: false, outputHash: entry.outputHash } });
-    if (!used.length || !this.port.graph) return true;
+      .map(([artifactId, entry]) => ({ kind: entry.kind, candidate: { graphKind: "reply_part", artifactId, ...pinned(entry.revisionId) } }));
+    for (const entry of this.graphArtifacts.values()) {
+      used.push({ kind: entry.kind, candidate: { graphKind: entry.graphKind, artifactId: entry.artifactId, outputHash: entry.outputHash, ...pinned(entry.revisionId) } });
+    }
+    if (!used.length) return true;
+    const graph = this.graphPort();
+    if (!graph) return false;
     const decisions: ProvenanceDecision[] = [];
     for (const kind of new Set(used.map((entry) => entry.kind))) {
       const candidates = used.filter((entry) => entry.kind === kind).map((entry) => entry.candidate);
-      const decided = await this.port.graph.decide(kind, candidates, this.port.audienceUserId ?? null, this.signal).catch(() => null);
+      const decided = await graph.decide(kind, candidates, this.port.audienceUserId ?? null, this.signal).catch(() => null);
       if (!decided || decided.length !== candidates.length) return false;
       decisions.push(...decided);
     }
-    if (decisions.some((decision) => decision.source !== "graph" || !decision.admitted)) return false;
-    if (!effect || !this.port.sourcesAllowed) return true;
+    if (decisions.some((decision) => !decision.admitted)) return false;
+    if (!recheckSources) return true;
     const messages = [...new Map(decisions.flatMap((decision) => decision.messages).map((message) => [message.messageId, message])).values()];
     if (!messages.length) return true;
-    const allowed = await this.port.sourcesAllowed(messages, this.signal);
+    const allowed = await this.port.sourcesAllowed!(messages, this.signal);
     return allowed.length === messages.length && allowed.every(Boolean);
   }
-  // Messages this turn depends on as conversation. Data built only from daily-summary or history-scan
-  // text keeps the guild's existing retention policy and is not revoked by an observed delete.
+  // Messages this turn depends on as conversation: its own inputs. What they reach through the graph is
+  // checked through the graph.
   private revocableIds(): string[] {
-    return [...this.evidence.keys(), ...[...this.carried.values()].filter((dependency) => !this.evidence.has(dependency.messageId) && !backgroundOnly(dependency)).map((dependency) => dependency.messageId)];
-  }
-  private async carriedAllowed(): Promise<boolean> {
-    const carried = [...this.carried.values()].filter((dependency) => !this.evidence.has(dependency.messageId));
-    if (!carried.length || !this.port.sourcesAllowed) return true;
-    const allowed = await this.port.sourcesAllowed(carried.map(({ messageId, authorId, timestampMs }) => ({ messageId, authorId, timestampMs })), this.signal);
-    return allowed.length === carried.length && allowed.every(Boolean);
+    return [...this.evidence.keys()];
   }
 
   public async memories(records: readonly Memory[], retain = false, now = Date.now()): Promise<Memory[]> {
@@ -685,23 +639,17 @@ export class GuardedConversationContext {
   private async claims(records: readonly Memory[], retain: boolean, now: number, character: boolean, classification = false, budget = true): Promise<Memory[]> {
     return this.phase(async () => {
       const allowed: Memory[] = []; let chars = 0;
-      // Claim proofs usually depend on messages older than the history window.
-      // Page them in together instead of one rate-limited fetch per message.
-      const dependencyIds = records.slice(0, maxClaimCandidates).flatMap((record) => memoryClaimProof(record.contextProvenance, record)?.dependencies
-        .filter((dependency) => dependency.guildId === this.port.guildId && dependency.channelId === this.port.channelId)
-        .map((dependency) => dependency.messageId) ?? []);
-      if (dependencyIds.length && !this.port.sourcesAllowed) await this.port.prepareValidation?.([...new Set(dependencyIds)], this.signal).catch(() => undefined);
-      await this.primeSourceChecks(records.slice(0, maxClaimCandidates).flatMap((record) => memoryClaimProof(record.contextProvenance, record) ?? []));
-      const graphMode = this.port.graph && this.port.sourcesAllowed ? this.port.graph.mode("claim") : "v1";
-      const accept = graphMode === "v2" ? "graph" : "complete";
-      const decisions = graphMode === "v1" ? null : await this.decideArtifacts("claim", "claim", await Promise.all(records.slice(0, maxClaimCandidates).flatMap((record) => {
-        const proof = memoryClaimProof(record.contextProvenance, record, accept);
-        return proof ? [(async (): Promise<{ artifactId: string; outputHash: string; v1: boolean }> => ({ artifactId: record.id, outputHash: proof.outputHash, v1: proof.coverage === "complete" && await this.proofSourcesCurrent(proof) }))()] : [];
-      })));
-      for (const record of records.slice(0, maxClaimCandidates)) {
+      const candidates = records.slice(0, maxClaimCandidates);
+      // A stored claim is admitted through the graph alone, by the revision bound to its statement.
+      const decisions = await this.decideArtifacts("claim", "claim", candidates.flatMap((record) => {
+        const proof = memoryClaimProof(record.contextProvenance, record, "graph");
+        return proof ? [{ artifactId: record.id, outputHash: proof.outputHash }] : [];
+      }));
+      await this.primeCited([...decisions.values()].flatMap((decision) => decision.admitted ? decision.messages : []));
+      for (const record of candidates) {
         if (budget && allowed.length === 20) break;
         if (record.statement.length > 1000 || budget && chars + record.statement.length > 3000) continue;
-        const proof = memoryClaimProof(record.contextProvenance, record, accept);
+        const proof = memoryClaimProof(record.contextProvenance, record, "graph");
         if (!proof || proof.audience.guildId !== this.port.guildId || proof.audience.channelId !== this.port.channelId ||
             proof.audience.userId !== null && proof.audience.userId !== this.port.actorId ||
             record.audience === "private" && (this.port.audienceUserId !== record.ownerUserId || this.port.actorId !== record.ownerUserId) ||
@@ -710,23 +658,13 @@ export class GuardedConversationContext {
                 { guildId: this.port.guildId, channelId: this.port.channelId, userId: this.port.actorId ?? "" }, now))) continue;
         const subject = record.subjectType === "member" ? await this.port.actor(record.subjectId, this.signal) : null;
         if (record.subjectType === "member" && !subject) continue;
-        // The graph decides a migrated claim; its sources still face forget and opt-out. Otherwise v1 decides.
-        const decision = decisions?.get(artifactKey(record.id, proof.outputHash));
-        const viaGraph = decision?.source === "graph";
-        if (viaGraph && (!decision.admitted || !await this.citedAllowed(decision.messages))) continue;
-        let valid = viaGraph || (decision ? decision.admitted : await this.proofSourcesCurrent(proof));
-        if (!valid) continue;
+        // The messages the graph says it reaches still face forget and opt-out.
+        const decision = decisions.get(artifactKey(record.id, proof.outputHash));
+        if (!decision?.admitted || !await this.citedAllowed(decision.messages) || !await this.validateResources(proof)) continue;
         if (retain) {
           if (!await this.retainActors(proof)) continue;
           for (const entry of proof.resources ?? []) this.resources.set(`${entry.kind}:${entry.id}`, entry);
-          if (viaGraph) this.useGraphArtifact("claim", "claim", record.id, proof.outputHash, decision.messages);
-          else if (this.port.sourcesAllowed) { if (!this.carry(proof.dependencies, `claim:${record.id}`)) continue; }
-          else {
-            const before = new Set(this.evidence.keys());
-            for (const dependency of proof.dependencies) if (!await this.retain(dependency.messageId, [`claim:${record.id}`])) valid = false;
-            if (!valid) { for (const id of this.evidence.keys()) if (!before.has(id)) { this.evidence.delete(id); this.evidenceVersions.delete(id); this.evidenceAssets.delete(id); } continue; }
-            for (const dependency of proof.dependencies) if (dependency.assetsHash) this.assetDependencies.set(dependency.messageId, dependency.assetsHash);
-          }
+          this.useGraphArtifact("claim", "claim", record.id, proof.outputHash, decision);
           if (subject && !this.retainActor(subject)) continue;
           this.inheritPublicTools(proof);
           if (proof.publicWeb) { this.publicWebUsed = true; for (const digest of proof.publicWeb.citationHashes) this.publicWebCitations.add(digest); }
@@ -759,30 +697,22 @@ export class GuardedConversationContext {
     return true;
   }
 
-  // own: the proof is this lease's own output, so its graph ancestry is the lease's and is validated with it.
-  private async proofSourcesCurrent(proof: ContextProvenance, path = new Set<string>(), own = false): Promise<boolean> {
+  // A proof this lease built from its own inputs and has not stored: every message it lists must be one
+  // of them, so nothing is fetched. Its audience, actors and resources are checked as they are now.
+  private async ownProofCurrent(proof: ContextProvenance): Promise<boolean> {
     const actorIds = new Set([...this.admittedActorIds, ...(proof.actors ?? []).map((actor) => actor.userId)]);
     const resourceIds = new Set([...this.resources.keys(), ...(proof.resources ?? []).map((entry) => `${entry.kind}:${entry.id}`)]);
     if (actorIds.size > 100 || resourceIds.size > 32) return false;
-    if (proof.coverage !== "complete" && !(own && graphAncestryOnly(proof)) || proof.audience.guildId !== this.port.guildId || proof.audience.channelId !== this.port.channelId ||
+    if (proof.audience.guildId !== this.port.guildId || proof.audience.channelId !== this.port.channelId ||
         proof.audience.userId !== null && proof.audience.userId !== this.port.audienceUserId || !await this.validateResources(proof)) return false;
     for (const dependency of proof.actors ?? []) {
       const actor = await this.port.actor(dependency.userId, this.signal);
       if (!actor || actor.id !== dependency.userId || actorSourceHash(actor, dependency.projection) !== dependency.representationHash) return false;
     }
-    if (proof.dependencies.some((dependency) => dependency.guildId !== this.port.guildId || dependency.channelId !== this.port.channelId)) return false;
+    if (proof.dependencies.some((dependency) => dependency.guildId !== this.port.guildId || dependency.channelId !== this.port.channelId ||
+        !this.evidence.has(dependency.messageId))) return false;
     if (await this.anyRevoked(proof.dependencies.filter((dependency) => !backgroundOnly(dependency)).map((dependency) => dependency.messageId))) return false;
-    if (this.port.sourcesAllowed) {
-      // Cited messages are checked against forget tombstones and opt-outs, never fetched again.
-      return this.citedAllowed(proof.dependencies.map(({ messageId, authorId, timestampMs }) => ({ messageId, authorId, timestampMs })));
-    }
-    for (const dependency of proof.dependencies) {
-      const source = await this.read(dependency.messageId, path);
-      if (dependency.projection?.kind === "human_text" && source?.origin !== "human") return false;
-      if (!source || !dependencyMatchesSource(dependency, source.event, contextSourceHash(source.event)) ||
-          dependency.assetsHash && dependency.assetsHash !== guardedAssetsHash(source.assets ?? [])) return false;
-    }
-    return true;
+    return !this.port.sourcesAllowed || this.citedAllowed(proof.dependencies.map(({ messageId, authorId, timestampMs }) => ({ messageId, authorId, timestampMs })));
   }
 
   public async participants(ids: readonly string[]): Promise<ChatUser[]> {
@@ -852,7 +782,7 @@ export class GuardedConversationContext {
           if (!proof || !await this.retainDerived(proof, memoryAliasPayload(record, name.value), "identity_alias",
             { kind: "alias", graphKind: "alias", artifactId: `${record.id}/${name.value}` })) {
             proof = await this.currentProfileAlias(record, name.value, actor);
-            if (!proof || !await this.retainDerived(proof, memoryAliasPayload(record, name.value), "identity_alias")) continue;
+            if (!proof || !await this.retainDerived(proof, memoryAliasPayload(record, name.value), "identity_alias", "own")) continue;
           }
           if (!this.retainActor(actor, true)) { incomplete = true; continue; }
           subjects.add(actor.id); admitted.push({ alias: name.value, subjectId: record.subjectId });
@@ -894,41 +824,26 @@ export class GuardedConversationContext {
     }, "relations");
   }
 
-  // graph names the artifact in the provenance graph, so its reader kind can switch to v2 on its own.
-  // "own": an output this lease has just built and not yet published. Its proof may leave ancestry to the
-  // graph only when this lease holds that ancestry itself, which validate() re-checks.
-  public async derived(value: unknown, output: string, purpose: "character_state" | "relation" | "identity_alias", graph?: GraphArtifactRef | "own"): Promise<boolean> {
+  // graph: a stored artifact, named as the provenance graph names it and admitted through the graph alone.
+  // "own": an output this lease has just built from its own inputs and not yet stored. Its proof may leave
+  // ancestry to the graph only when this lease holds that ancestry itself, which validate() re-checks.
+  public async derived(value: unknown, output: string, purpose: "character_state" | "relation" | "identity_alias", graph: GraphArtifactRef | "own"): Promise<boolean> {
     return this.phase(() => this.retainDerived(value, output, purpose, graph), "memory");
   }
 
-  private async retainDerived(value: unknown, output: string, purpose: "character_state" | "relation" | "identity_alias", graph?: GraphArtifactRef | "own"): Promise<boolean> {
-      const own = graph === "own" && this.graphAncestry;
-      const ref = graph === "own" ? undefined : graph;
-      const mode = ref && this.port.graph && this.port.sourcesAllowed ? this.port.graph.mode(ref.kind) : "v1";
+  private async retainDerived(value: unknown, output: string, purpose: "character_state" | "relation" | "identity_alias", graph: GraphArtifactRef | "own"): Promise<boolean> {
       const proof = parseContextProvenance(value);
       if (!proof || proof.purpose !== purpose || proof.outputHash !== hashContent(output) ||
-          proof.coverage !== "complete" && !((mode === "v2" || own) && graphAncestryOnly(proof))) return false;
-      const v1 = (proof.coverage === "complete" || own) && await this.proofSourcesCurrent(proof, new Set(), own);
-      let viaGraph = false;
-      if (ref && mode !== "v1") {
-        // The graph decides a migrated artifact; the sources it reaches still face forget and opt-out.
-        const decision = (await this.decideArtifacts(ref.kind, ref.graphKind, [{ artifactId: ref.artifactId, outputHash: proof.outputHash, v1 }]))
-          .get(artifactKey(ref.artifactId, proof.outputHash));
-        if (!decision?.admitted) return false;
-        if (decision.source === "graph") {
-          if (!await this.citedAllowed(decision.messages)) return false;
-          viaGraph = true;
-          if (!await this.retainActors(proof)) return false;
-          this.useGraphArtifact(ref.kind, ref.graphKind, ref.artifactId, proof.outputHash, decision.messages);
-        }
-      } else if (!v1) return false;
-      if (viaGraph) { /* Its ancestry is a graph edge; nothing is carried. */ }
-      else if (this.port.sourcesAllowed) { if (!this.carry(proof.dependencies, `derived:${purpose}`)) return false; }
-      else for (const entry of proof.dependencies) {
-        if (!await this.retain(entry.messageId, [`derived:${purpose}`])) return false;
-        if (entry.assetsHash) this.assetDependencies.set(entry.messageId, entry.assetsHash);
+          proof.coverage !== "complete" && !graphAncestryOnly(proof)) return false;
+      if (graph === "own") {
+        if (proof.coverage !== "complete" && !this.graphAncestry || !await this.ownProofCurrent(proof) || !await this.retainActors(proof)) return false;
+      } else {
+        // The sources the graph says it reaches still face forget and opt-out.
+        const decision = (await this.decideArtifacts(graph.kind, graph.graphKind, [{ artifactId: graph.artifactId, outputHash: proof.outputHash }]))
+          .get(artifactKey(graph.artifactId, proof.outputHash));
+        if (!decision?.admitted || !await this.citedAllowed(decision.messages) || !await this.validateResources(proof) || !await this.retainActors(proof)) return false;
+        this.useGraphArtifact(graph.kind, graph.graphKind, graph.artifactId, proof.outputHash, decision);
       }
-      if (!viaGraph && !await this.retainActors(proof)) return false;
       for (const entry of proof.resources ?? []) this.resources.set(`${entry.kind}:${entry.id}`, entry);
       this.inheritPublicTools(proof);
       if (proof.publicWeb) { this.publicWebUsed = true; for (const digest of proof.publicWeb.citationHashes) this.publicWebCitations.add(digest); }
@@ -1022,11 +937,11 @@ export class GuardedConversationContext {
       // Every provider attempt and effect validates, so a revocation committed after collection stops
       // the next one even when the snapshot below answers from its cache.
       if (await this.anyRevoked(this.revocableIds(), true)) return false;
-      if (!await this.graphRepliesCurrent(freshness === "effect")) return false;
+      // A snapshot adapter re-checks forget and opt-out at effects; full validation re-checks everything
+      // on every pass, the messages reached through the graph included.
+      if (!await this.graphRepliesCurrent(freshness === "effect" || !this.port.snapshotCurrent)) return false;
       if (this.port.snapshotCurrent) return await this.port.snapshotCurrent(freshness === "effect", this.signal, [...this.evidence.keys()]) &&
-        (freshness !== "effect" || await this.carriedAllowed()) &&
         await this.validateResources({ resources: [...this.resources.values()] }) && this.port.policyCurrent();
-      if (!await this.carriedAllowed()) return false;
       const entries = [...this.evidence];
       await this.port.prepareValidation?.(entries.map(([id]) => id), this.signal);
       for (let index = 0; index < entries.length; index += 4) {
@@ -1065,8 +980,7 @@ export class GuardedConversationContext {
 
   // How each message this turn's proof lists reached it, for the provenance graph.
   public graphInputs(): ProvenanceInput[] {
-    return [...[...new Set([...this.evidence.keys(), ...this.carried.keys()])].map((messageId) => ({ messageId, origin: this.evidenceOrigins.get(messageId) ?? null,
-      direct: this.directIds.has(messageId), carriers: [...(this.carriers.get(messageId) ?? [])] })),
+    return [...[...this.evidence.keys()].map((messageId) => ({ messageId, origin: this.evidenceOrigins.get(messageId) ?? null, direct: true, carriers: [] })),
       ...[...this.graphArtifacts].map(([key, entry]) => ({ messageId: `artifact:${key}`, origin: null, direct: true, carriers: [],
         artifact: { kind: entry.graphKind, artifactId: entry.artifactId, outputHash: entry.outputHash } }))];
   }
@@ -1078,13 +992,12 @@ export class GuardedConversationContext {
     return this.port.retention === "session" ? this.buildProvenance(output, "reply", true) : null;
   }
   private buildProvenance(output: string, purpose: "reply" | "memory_claim" | "character_state" | "relation" | "identity_alias", session: boolean): ContextProvenance | null {
-    const carried = [...this.carried.values()].filter((dependency) => !this.evidence.has(dependency.messageId));
-    if (this.port.persist === false && !session || this.closed || !this.port.policyCurrent() || !this.evidence.size || this.evidence.size + carried.length > contextProvenanceLimits.dependencies) return null;
-    // With graph ancestry the listed dependencies are not complete on their own: a v1 reader rejects it.
+    if (this.port.persist === false && !session || this.closed || !this.port.policyCurrent() || !this.evidence.size || this.evidence.size > contextProvenanceLimits.dependencies) return null;
+    // With graph ancestry the listed dependencies are not complete on their own; the graph holds the rest.
     return parseContextProvenance({ version: 1, ...(purpose !== "reply" ? { purpose } : {}), coverage: this.graphAncestry ? "partial" : "complete", audience: { guildId: this.port.guildId, channelId: this.port.channelId, userId: this.port.audienceUserId ?? null },
       outputHash: hashContent(output), dependencies: [...[...this.evidence.values()].map((source) => ({ guildId: this.port.guildId,
         channelId: this.port.channelId, messageId: source.messageId, authorId: source.authorId, timestampMs: source.timestampMs,
-        representationHash: contextSourceHash(source), ...(this.assetDependencies.has(source.messageId) ? { assetsHash: this.assetDependencies.get(source.messageId) } : {}) })), ...carried], actors: [
+        representationHash: contextSourceHash(source), ...(this.assetDependencies.has(source.messageId) ? { assetsHash: this.assetDependencies.get(source.messageId) } : {}) }))], actors: [
           ...[...this.reactionActors.values()].map((actor) => ({ userId: actor.id, representationHash: actorSourceHash(actor) })),
           ...[...this.identityActors].filter((id) => !this.reactionActors.has(id)).map((id) => ({ userId: id, projection: "identity" as const, representationHash: hashContent(JSON.stringify({ id })) })),
         ],

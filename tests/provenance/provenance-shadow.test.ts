@@ -18,6 +18,7 @@ import { ChatTurnSupport, type ChatDeliveryPayload } from "../../src/infrastruct
 import { SqliteMessageOriginStore } from "../../src/infrastructure/persistence/sqlite-message-origin-store.js";
 import { SqliteMessageRevocationStore } from "../../src/infrastructure/persistence/sqlite-message-revocation-store.js";
 import { SqliteProvenanceGraphStore } from "../../src/infrastructure/persistence/sqlite-provenance-graph-store.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 
 const close: (() => void)[] = [];
@@ -81,7 +82,7 @@ describe("ProvenanceShadowWriter", () => {
 });
 
 describe("GuardedConversationContext.graphInputs", () => {
-  it("marks an earlier reply as a direct input and what its proof brought in as carried by it", async () => {
+  it("lists an earlier reply as one direct input and leaves what its proof brought in to the graph", async () => {
     const fixture = guardedFixture(guardedEvent("current", 4_000, "and you?"));
     fixture.add(guardedEvent("old", 1_000, "I like tea"));
     const reply = guardedEvent("reply", 2_000, "tea is nice", "bot");
@@ -90,11 +91,12 @@ describe("GuardedConversationContext.graphInputs", () => {
     fixture.sources.get("reply")!.provenance = { version: 1, coverage: "complete", audience: { guildId: "guild", channelId: "channel", userId: null },
       outputHash: hashContent("tea is nice"), dependencies: [{ ...dependency("hidden"), timestampMs: 500 }], unresolved: [] };
     fixture.port.sourcesAllowed = (cited): Promise<readonly boolean[]> => Promise.resolve(cited.map(() => true));
+    fixtureGraph(fixture);
     const lease = await GuardedConversationContext.open(fixture.port, { count: 40, budget: 12_000, burstIds: [] });
     const inputs = new Map(lease.graphInputs().map((entry) => [entry.messageId, entry]));
     expect(inputs.get("current")).toMatchObject({ direct: true, origin: "human" });
     expect(inputs.get("reply")).toMatchObject({ direct: true, origin: "chat" });
-    expect(inputs.get("hidden")).toMatchObject({ direct: false, carriers: ["reply:reply"] });
+    expect(inputs.has("hidden")).toBe(false);
   });
 });
 
@@ -132,7 +134,7 @@ describe("delivery dual-writes the graph", () => {
     expect(await graph.current("guild", "channel", "reply_part", "part-3")).toBeNull();
   });
 
-  it("writes no durable edge for a session-only reply, so it cannot be recovered once the session expires", async () => {
+  it("publishes a session-only reply with the session's expiry, and nothing of it outlives the session", async () => {
     const { graph, origins } = storage();
     let now = 10_000;
     const session = new SessionMessageOriginStore(withProvenanceShadow(origins, new ProvenanceShadowWriter(graph), () => undefined), () => now);
@@ -143,9 +145,19 @@ describe("delivery dual-writes the graph", () => {
     await support.deliverChatResponse({ sender: { first: (payload) => Promise.resolve({ id: "session-reply", content: payload.content } as Message), rest: vi.fn() },
       text: "just between us", sources: [], images: [], emptyFallbackContent: "empty", maxImageAggregateBytes: oneMiB, contextLease: lease, sourceMessage: source });
     expect((await session.find("guild", "channel", "session-reply"))?.contextProvenance?.coverage).toBe("complete");
-    expect(await graph.current("guild", "channel", "reply_part", "session-reply")).toBeNull();
-    now += sessionOriginLimits.ttlMs + 1; vi.setSystemTime(now);
+    expect(await origins.find("guild", "channel", "session-reply")).toBeNull();
+    const revision = (await graph.currentMany("guild", "channel", "reply_part", ["session-reply"])).get("session-reply");
+    expect(revision).toBeDefined();
+    expect((await graph.parents(revision!)).map((parent) => parent.revisionId)).toEqual([...(await graph.currentMany("guild", "channel", "message", ["current"])).values()]);
+    now += sessionOriginLimits.ttlMs - 1; vi.setSystemTime(now);
+    expect(await graph.purgeExpired(now)).toBe(0);
+    expect([...(await graph.currentMany("guild", "channel", "reply_part", ["session-reply"])).keys()]).toEqual(["session-reply"]);
+    now += 1; vi.setSystemTime(now);
     expect(await session.find("guild", "channel", "session-reply")).toBeNull();
-    expect(await graph.currentMany("guild", "channel", "message", ["current"])).toEqual(new Map());
+    // Expired for every reader at once, then purged with the message revision only it used.
+    expect(await graph.currentMany("guild", "channel", "reply_part", ["session-reply"])).toEqual(new Map());
+    expect(await graph.purgeExpired(now)).toBe(2);
+    expect(await graph.current("guild", "channel", "reply_part", "session-reply")).toBeNull();
+    expect(await graph.current("guild", "channel", "message", "current")).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import type { ContextProvenance } from "../chat/context-provenance.js";
 
-// The versioned provenance graph that shadows v1 proofs. A revision is one immutable version of a
+// The versioned provenance graph that admits every stored artifact. A revision is one immutable version of a
 // source or artifact in a scope. An edge says a parent revision was supplied, in a pinned projection,
 // when the child revision was produced. A revocation reaches every descendant through these edges.
 
@@ -58,6 +58,9 @@ export interface ProvenancePublication {
   // The full parent set. Every parent must be published, in the same scope, with a smaller ordinal.
   parents: readonly ProvenanceParent[];
   publishedAt: number;
+  // When the revision expires (ms). The store takes the earliest of this and every parent's expiry, so
+  // nothing built on an expiring revision outlives it. Absent: no expiry of its own.
+  expiresAt?: number | null;
 }
 
 export type ProvenanceRefusal = "missing_parent" | "unpublished_parent" | "cross_scope_parent" | "forward_parent" |
@@ -86,14 +89,19 @@ export interface ProvenanceGraphStore extends ProvenanceGraphReader {
   publish(input: ProvenancePublication): Promise<ProvenancePublishResult>;
   // The current revision of each Discord message, publishing a first one where there is none, in one
   // transaction under the scope lock. A revoked message gets none and is left out of the result.
-  ensureMessages(guildId: string, channelId: string, messages: readonly ProvenanceMessageSource[], at: number): Promise<ReadonlyMap<string, string>>;
-  // Current revisions of these artifacts, by artifact ID; absent ones are left out.
+  // expiresAt: when the caller's artifact expires. A message revision is kept as long as its
+  // longest-lived user; null (the default) keeps it until revoked.
+  ensureMessages(guildId: string, channelId: string, messages: readonly ProvenanceMessageSource[], at: number, expiresAt?: number | null): Promise<ReadonlyMap<string, string>>;
+  // Current, unexpired revisions of these artifacts, by artifact ID; absent and expired ones are left out.
   currentMany(guildId: string, channelId: string, kind: ProvenanceRevisionKind, artifactIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
   current(guildId: string, channelId: string, kind: ProvenanceRevisionKind, artifactId: string): Promise<{ revisionId: string; version: number } | null>;
   parents(revisionId: string): Promise<ProvenanceParent[]>;
   // Removes the current pointer if it still names this revision. The revision itself stays, immutable,
   // so descendants keep their ancestry; the artifact just has no usable version until a new one.
   retract(guildId: string, channelId: string, kind: ProvenanceRevisionKind, artifactId: string, revisionId: string): Promise<boolean>;
+  // Deletes every revision expired by now, with its edges and current pointer. Readers already ignore an
+  // expired revision; this reclaims the rows. Returns how many revisions were deleted.
+  purgeExpired(now: number): Promise<number>;
 }
 
 export class ProvenancePublicationRefused extends Error {
@@ -139,7 +147,7 @@ export interface ProvenanceGraphReader {
   checkAncestry(input: ProvenanceAncestryCheck): Promise<ReadonlyMap<string, ProvenanceAdmission>>;
   // The Discord messages each root reaches, for the forget and opt-out checks v1 runs on citations.
   ancestorMessages(guildId: string, channelId: string, revisionIds: readonly string[]): Promise<ReadonlyMap<string, readonly ProvenanceMessageSource[]>>;
-  // The current revision of each artifact with the output it is bound to.
+  // The current, unexpired revision of each artifact with the output it is bound to.
   currentOutputs(guildId: string, channelId: string, kind: ProvenanceRevisionKind, artifactIds: readonly string[]): Promise<ReadonlyMap<string, { revisionId: string; outputHash: string | null }>>;
 }
 

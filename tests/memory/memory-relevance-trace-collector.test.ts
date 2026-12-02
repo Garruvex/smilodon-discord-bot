@@ -11,6 +11,7 @@ import { FileMemoryRelevanceTraceCollector } from "../../src/infrastructure/pers
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { fixtureMemoryIngest } from "../helpers/approved-memory-fixture.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 
 function traceInput(message = "which fruit does alice like"): MemoryRelevanceTraceInput {
@@ -84,6 +85,7 @@ describe("DefaultMemoryEngine relevance tracing", () => {
     const record = vi.fn<(input: MemoryRelevanceTraceInput) => Promise<void>>().mockResolvedValue(undefined);
     const engine = new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, { record, includePrivate: false }, null, () => true);
     const learned = guardedFixture(guardedEvent("taught", 100, "I like green apples and I work as an engineer"));
+    const graph = fixtureGraph(learned, { engine });
     const teach = await GuardedConversationContext.open(learned.port, { count: 0, budget: 12000, burstIds: [] });
     for (const [slot, statement, audience] of [["food.fruit", "likes green apples", "guild"], ["job.role", "works as an engineer", "guild"],
       ["private.note", "private medical detail", "private"]] as const) {
@@ -94,6 +96,7 @@ describe("DefaultMemoryEngine relevance tracing", () => {
     const asking = guardedFixture(guardedEvent("question", 200, "what fruit does alice like"));
     asking.add(guardedEvent("taught", 100, "I like green apples and I work as an engineer"));
     asking.port.audienceUserId = "alice";
+    fixtureGraph(asking, { shared: graph });
     const lease = await GuardedConversationContext.open(asking.port, { count: 0, budget: 12000, burstIds: [] });
     const result = await engine.recall({ guildId: "guild", channelId: "channel", userId: "alice", message: "what fruit does alice like", recentHistory: [], subjectIds: ["alice"], now: 300, context: lease });
     expect(record).toHaveBeenCalledOnce();

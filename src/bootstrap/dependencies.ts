@@ -15,7 +15,7 @@ import type { MessageOriginStore } from "../application/chat/message-origin-stor
 import type { MessageRevocationStore } from "../application/chat/message-revocation-store.js";
 import type { ProvenanceGraphStore } from "../application/provenance/provenance-graph.js";
 import { ProvenanceShadowWriter, withProvenanceShadow } from "../application/provenance/provenance-shadow.js";
-import { ProvenanceAdmissionGate, parseProvenanceReaderModes } from "../application/provenance/provenance-admission.js";
+import { ProvenanceAdmissionGate } from "../application/provenance/provenance-admission.js";
 import { graphArtifactCleanup } from "../application/provenance/provenance-cleanup.js";
 import { emitChatDiagnostic, safeFailure } from "../application/diagnostics/chat-diagnostics.js";
 import type { ConversationEpisodeStore } from "../application/chat/conversation-episode-store.js";
@@ -618,7 +618,8 @@ export function createDependencies(
   messageRevocationStore?: MessageRevocationStore,
   provenanceGraphStore?: ProvenanceGraphStore,
 ): ApplicationDependencies {
-  // The provenance graph shadows durable proofs; v1 stays authoritative and a graph failure is only logged.
+  // Each stored proof is also written to the provenance graph, which alone admits stored artifacts. A graph
+  // write failure is logged; the artifact it was for is then not admitted.
   const provenanceWriter = provenanceGraphStore ? new ProvenanceShadowWriter(provenanceGraphStore) : null;
   const graphLogger = logger.child({ component: "provenance-graph" });
   const graphFailed = (error: unknown): void =>
@@ -679,9 +680,9 @@ export function createDependencies(
   const isGameChannel = (guildId: string, channelIds: readonly string[]): Promise<boolean> => campaign.isGameChannel(guildId, channelIds);
   const socialEligibility = new SocialChatEligibility(configuration, guildConfigurationProvider, messageOriginStore, isGameChannel);
   if (messageRevocationStore) socialEligibility.bindRevocations(messageRevocationStore);
-  // Readers switch to the graph per kind; every kind stays on v1 proofs until PROVENANCE_READERS names it.
-  const provenanceGate = provenanceGraphStore ? new ProvenanceAdmissionGate(provenanceGraphStore, parseProvenanceReaderModes(configuration.provenanceReaders),
-    ({ mode, reasons, ...counts }) => { if (mode !== "v1") emitChatDiagnostic(graphLogger, { event: "provenance.admission.compared", mode, reasons: [...reasons], ...counts }); }) : null;
+  // Every reader admits stored artifacts through the graph alone.
+  const provenanceGate = provenanceGraphStore ? new ProvenanceAdmissionGate(provenanceGraphStore,
+    ({ reasons, ...counts }) => emitChatDiagnostic(graphLogger, { event: "provenance.admission.decided", reasons: [...reasons], ...counts })) : null;
   if (provenanceGate) socialEligibility.bindProvenanceGate(provenanceGate);
   socialEligibility.bindGuardedForgetPolicy((message) => memoryRepository.isSourceForgotten({ guildId: message.guildId!,
     subjectId: message.author.id, topic: "*", slot: `source:${message.id}`, channelId: message.channelId, sourceTimestampMs: message.createdTimestamp }),

@@ -9,7 +9,7 @@ import {
   type ProvenanceDescendant, type ProvenanceMessageSource, type ProvenanceParent, type ProvenancePublication, type ProvenanceRevisionState,
 } from "../../application/provenance/provenance-graph.js";
 
-export interface ParentRow { id: string; guildId: string; channelId: string; state: ProvenanceRevisionState; ordinal: number }
+export interface ParentRow { id: string; guildId: string; channelId: string; state: ProvenanceRevisionState; ordinal: number; expiresAt: Date | null }
 
 // One edge per parent and projection; repeating an entry in the input is not an error.
 export function uniqueParents(parents: readonly ProvenanceParent[]): ProvenanceParent[] {
@@ -25,6 +25,17 @@ export function checkParents(input: ProvenancePublication, rows: readonly Parent
   if (parents.some((row) => row!.guildId !== input.guildId || row!.channelId !== input.channelId)) throw new ProvenancePublicationRefused("cross_scope_parent");
   if (parents.some((row) => row!.state !== "published")) throw new ProvenancePublicationRefused("unpublished_parent");
   if (parents.some((row) => row!.ordinal >= ordinal)) throw new ProvenancePublicationRefused("forward_parent");
+}
+
+// A requested expiry as stored. An unreadable one counts as already past.
+export function requestedExpiry(value: number | null | undefined): Date | null {
+  return value == null ? null : new Date(Number.isFinite(value) ? value : 0);
+}
+
+// The earliest of the requested expiry and every parent's: a revision never outlives what it was built on.
+export function inheritedExpiry(input: ProvenancePublication, rows: readonly ParentRow[]): Date | null {
+  const times = [requestedExpiry(input.expiresAt), ...rows.map((row) => row.expiresAt)].flatMap((time) => time ? [time.getTime()] : []);
+  return times.length ? new Date(Math.min(...times)) : null;
 }
 
 const reach = (childId: string): SQL => sql`WITH RECURSIVE reach(id) AS (
@@ -55,11 +66,11 @@ export function checkAncestry(visited: number, problems: { unpublished: number; 
   if (problems.unpublished > 0) throw new ProvenancePublicationRefused("unpublished_parent");
 }
 
-export function revisionValues(input: ProvenancePublication, id: string, ordinal: number): {
+export function revisionValues(input: ProvenancePublication, id: string, ordinal: number, expiresAt: Date | null = null): {
   id: string; guildId: string; channelId: string; kind: ProvenancePublication["kind"]; artifactId: string; version: number; ordinal: number;
   state: "published"; completeness: ProvenancePublication["completeness"]; purpose: string | null; audienceUserId: string | null;
   outputHash: string | null; attachmentHash: string | null; authorId: string | null; sourceTimestampMs: number | null; representationHash: string | null;
-  subjectId: string | null; ownerId: string | null; asserterId: string | null; lineage: ProvenancePublication["lineage"]; createdAt: Date;
+  subjectId: string | null; ownerId: string | null; asserterId: string | null; lineage: ProvenancePublication["lineage"]; createdAt: Date; expiresAt: Date | null;
 } {
   return {
     id, guildId: input.guildId, channelId: input.channelId, kind: input.kind, artifactId: input.artifactId, version: input.version, ordinal,
@@ -67,18 +78,18 @@ export function revisionValues(input: ProvenancePublication, id: string, ordinal
     outputHash: input.outputHash ?? null, attachmentHash: input.attachmentHash ?? null, authorId: input.authorId ?? null,
     sourceTimestampMs: input.sourceTimestampMs ?? null, representationHash: input.representationHash ?? null,
     subjectId: input.subjectId ?? null, ownerId: input.ownerId ?? null, asserterId: input.asserterId ?? null,
-    lineage: input.lineage ?? null, createdAt: new Date(input.publishedAt),
+    lineage: input.lineage ?? null, createdAt: new Date(input.publishedAt), expiresAt,
   };
 }
 
 // First revisions of Discord messages, with ordinals after base. A message revision stands for the
 // message itself; each edge pins the exact representation a child was given.
-export function newMessageRevisions(guildId: string, channelId: string, messages: readonly ProvenanceMessageSource[], base: number, at: number):
+export function newMessageRevisions(guildId: string, channelId: string, messages: readonly ProvenanceMessageSource[], base: number, at: number, expiresAt: Date | null = null):
   { revision: ReturnType<typeof revisionValues>; pointer: { guildId: string; channelId: string; kind: "message"; artifactId: string; revisionId: string; version: number } }[] {
   return messages.map((message, index) => {
     const id = randomUUID();
     const revision = revisionValues({ guildId, channelId, kind: "message", artifactId: message.messageId, version: 1, completeness: "complete",
-      authorId: message.authorId, sourceTimestampMs: message.timestampMs, parents: [], publishedAt: at }, id, base + index + 1);
+      authorId: message.authorId, sourceTimestampMs: message.timestampMs, parents: [], publishedAt: at }, id, base + index + 1, expiresAt);
     return { revision, pointer: { guildId, channelId, kind: "message" as const, artifactId: message.messageId, revisionId: id, version: 1 } };
   });
 }

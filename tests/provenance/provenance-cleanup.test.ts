@@ -15,7 +15,7 @@ import { PersonaDriftStore } from "../../src/application/chat/persona-drift-stor
 import type { Memory, RelationCreateInput, RepositoryIngestInput } from "../../src/application/memory/memory.js";
 import { memoryClaimPayload, memoryClaimProof } from "../../src/application/memory/memory-claim-provenance.js";
 import { memoryRelationPayload } from "../../src/application/memory/memory-relation-provenance.js";
-import { ProvenanceAdmissionGate, parseProvenanceReaderModes, type ProvenanceDecision, type ProvenanceReaderMode } from "../../src/application/provenance/provenance-admission.js";
+import { ProvenanceAdmissionGate, type ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { graphArtifactCleanup } from "../../src/application/provenance/provenance-cleanup.js";
 import { ProvenanceShadowWriter } from "../../src/application/provenance/provenance-shadow.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
@@ -45,14 +45,13 @@ async function seed(): Promise<Seeded> {
   const graph = new SqliteProvenanceGraphStore(connection.database);
   const revocations = new SqliteMessageRevocationStore(connection.database);
   const repository = new SqliteMemoryRepository(connection.database);
-  const gate = new ProvenanceAdmissionGate(graph, parseProvenanceReaderModes("claim=v2"));
+  const gate = new ProvenanceAdmissionGate(graph);
   const writer = new ProvenanceShadowWriter(graph);
   const fixture = guardedFixture(guardedEvent("tea", 1_000, "I like tea"));
   fixture.add(guardedEvent("walks", 1_100, "I walk every morning"));
   fixture.port.sourcesAllowed = vi.fn((sources: readonly CitedSource[]) => Promise.resolve(sources.map(() => true)));
   fixture.port.revoked = (ids): Promise<readonly boolean[]> => revocations.revoked(ids.map((messageId) => ({ guildId: "guild", channelId: "channel", messageId })));
-  fixture.port.graph = { mode: (kind): ProvenanceReaderMode => gate.mode(kind),
-    decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
+  fixture.port.graph = { decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
   const window = { count: 0, budget: 4_000, burstIds: [] };
   const stored = async (input: RepositoryIngestInput, lease: GuardedConversationContext): Promise<Memory> => {
     const memory = await repository.ingest({ ...input, contextProvenance: lease.provenance(memoryClaimPayload(input), "memory_claim") });

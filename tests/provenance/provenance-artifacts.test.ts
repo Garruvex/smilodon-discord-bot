@@ -17,6 +17,7 @@ import { PersonaDriftStore } from "../../src/application/chat/persona-drift-stor
 import { conversationConfiguration } from "../../src/application/context/conversation-configuration.js";
 import { ConversationModelGateway } from "../../src/application/context/conversation-model-gateway.js";
 import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import { ProvenanceAdmissionGate, type ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { ProvenanceShadowWriter } from "../../src/application/provenance/provenance-shadow.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import * as schema from "../../src/infrastructure/database/sqlite-schema.js";
@@ -73,12 +74,19 @@ describe("ProvenanceShadowWriter artifacts", () => {
   });
 });
 
-async function postTurn(): Promise<{ fixture: ReturnType<typeof guardedFixture>; exchange: ChatSessionExchange; input: GuardedChatConversationInput }> {
+// The earlier exchange's reply was delivered and recorded in the graph, as delivery does in production.
+async function postTurn({ graph, writer, revocations }: ReturnType<typeof storage>): Promise<{ fixture: ReturnType<typeof guardedFixture>; exchange: ChatSessionExchange; input: GuardedChatConversationInput }> {
   const fixture = guardedFixture(guardedEvent("original", 1000, "I like green apples"));
   fixture.port.shareMemory = true;
+  const gate = new ProvenanceAdmissionGate(graph);
+  fixture.port.sourcesAllowed = (cited): Promise<readonly boolean[]> => Promise.resolve(cited.map(() => true));
+  fixture.port.revoked = (ids): Promise<readonly boolean[]> => revocations.revoked(ids.map((messageId) => ({ guildId: "guild", channelId: "channel", messageId })));
+  fixture.port.graph = { decide: (kind, candidates, audienceUserId): Promise<readonly ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
   const original = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 0, burstIds: [] });
   const delivered = original.provenance("Understood")!;
   fixture.sources.set("delivered", { event: guardedEvent("delivered", 2000, "Understood", "bot"), origin: "chat", provenance: delivered });
+  expect(await writer.recordReplyPart({ guildId: "guild", channelId: "channel", messageId: "delivered", origin: "chat", sourceMessageId: "original", createdAt: 2000,
+    contextProvenance: delivered }, original.graphInputs())).toBe("published");
   const exchange: ChatSessionExchange = { user: { content: "I like green apples", createdAt: 1000, sourceMessageId: "original", channelMemoryMode: "shared" },
     assistant: { content: "Understood", createdAt: 2000, messageIds: ["delivered"] }, contextProvenance: delivered };
   fixture.add(guardedEvent("current", 3000, "I like pears")); fixture.port.sourceMessageId = "current";
@@ -90,8 +98,8 @@ async function postTurn(): Promise<{ fixture: ReturnType<typeof guardedFixture>;
 
 describe("post-turn artifacts dual-write the graph", () => {
   it("records extracted claims and drift, and exposes a drift replacement only after the graph accepts it", async () => {
-    const { connection, graph, writer, revocations, outputHash } = storage();
-    const { fixture, exchange, input } = await postTurn();
+    const store = storage(); const { connection, graph, writer, revocations, outputHash } = store;
+    const { fixture, exchange, input } = await postTurn(store);
     const memory = new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => true);
     memory.observeArtifacts(async (artifact) => { await writer.recordArtifact({ ...artifact, at: 4_000 }); });
     const drift = new PersonaDriftStore(mkdtempSync(join(tmpdir(), "provenance-drift-")));
@@ -109,9 +117,9 @@ describe("post-turn artifacts dual-write the graph", () => {
     const claims = connection.database.select({ artifactId: schema.provenanceRevisions.artifactId }).from(schema.provenanceRevisions)
       .where(eq(schema.provenanceRevisions.kind, "claim")).all();
     expect(claims).toHaveLength(1);
-    // The session's delivered reply was not in the graph, so its sources come in as direct, flattened edges.
+    // The session's delivered reply is in the graph, so the drift links to it and its ancestry stays there.
     const driftRevision = connection.database.select().from(schema.provenanceRevisions).where(eq(schema.provenanceRevisions.kind, "drift")).get()!;
-    expect(driftRevision.completeness).toBe("flattened");
+    expect(driftRevision.completeness).toBe("complete");
 
     // A replacement built on a message the graph has since seen revoked is refused, so the old drift stays.
     await revocations.revoke({ guildId: "guild", channelId: "channel", messageIds: ["original"], revokedAt: 4_500 });

@@ -233,6 +233,59 @@ export function provenanceGraphStoreContract(label: string, create: () => Promis
       expect(tight.get(small)).toEqual({ admitted: true });
     });
 
+    it("expires a revision with everything built on it, and purges them with their edges and pointers", async () => {
+      const harness = await create(); const { store } = harness;
+      const now = Date.now();
+      const m = await published(store, message("m"));
+      const session = await published(store, reply("s", [full(m)], { expiresAt: now + 60_000 }));
+      // Built on the session reply: it expires no later, whatever it asks for.
+      const durable = await published(store, reply("d", [full(session)]));
+      await published(store, reply("l", [full(session)], { expiresAt: now + 120_000 }));
+      const kept = await published(store, reply("k", [full(m)]));
+      expect([...(await store.currentOutputs("guild", "channel", "reply_part", ["s", "d", "l", "k"])).keys()].sort()).toEqual(["d", "k", "l", "s"]);
+      await published(store, reply("c", [full(durable)], { kind: "claim" }));
+      // Past its expiry a revision is gone for every reader, before any purge runs.
+      await published(store, reply("e", [full(m)], { expiresAt: now - 1 }));
+      expect([...(await store.currentOutputs("guild", "channel", "reply_part", ["e", "k"])).keys()]).toEqual(["k"]);
+      expect([...(await store.currentMany("guild", "channel", "reply_part", ["e", "k"])).keys()]).toEqual(["k"]);
+      expect(await store.purgeExpired(now - 2)).toBe(0);
+      expect(await harness.revisionCount()).toBe(7);
+      // s, everything built on it (d, l, and the claim c built on d) and e.
+      expect(await store.purgeExpired(now + 60_000)).toBe(5);
+      expect(await harness.revisionCount()).toBe(2);
+      expect(await harness.edgeCount()).toBe(1);
+      for (const [kind, id] of [["reply_part", "s"], ["reply_part", "d"], ["reply_part", "l"], ["reply_part", "e"], ["claim", "c"]] as const) {
+        expect(await store.current("guild", "channel", kind, id)).toBeNull();
+      }
+      expect(await store.current("guild", "channel", "reply_part", "k")).toEqual({ revisionId: kept, version: 1 });
+      expect(await store.current("guild", "channel", "message", "m")).toEqual({ revisionId: m, version: 1 });
+    });
+
+    it("keeps a message revision as long as its longest-lived user, and no longer", async () => {
+      const harness = await create(); const { store } = harness;
+      const now = Date.now(); const source = (messageId: string): { messageId: string; authorId: string; timestampMs: number } => ({ messageId, authorId: "alice", timestampMs: 1_000 });
+      // Made only for a session reply: it goes when the session does.
+      const first = await store.ensureMessages("guild", "channel", [source("only-session"), source("shared"), source("extended")], 1_000, now + 60_000);
+      await published(store, reply("s", [full(first.get("only-session")!), full(first.get("shared")!)], { expiresAt: now + 60_000 }));
+      // A durable user keeps "shared" for good; a later session keeps "extended" until it ends.
+      const durable = await store.ensureMessages("guild", "channel", [source("shared")], 2_000);
+      expect(durable.get("shared")).toBe(first.get("shared"));
+      await published(store, reply("d", [full(durable.get("shared")!)]));
+      await store.ensureMessages("guild", "channel", [source("extended")], 2_000, now + 120_000);
+      // An earlier expiry never shortens a revision another user needs longer.
+      await store.ensureMessages("guild", "channel", [source("shared"), source("extended")], 3_000, now + 30_000);
+      expect(await store.purgeExpired(now + 60_000)).toBe(2);
+      expect(await store.current("guild", "channel", "message", "only-session")).toBeNull();
+      expect(await store.current("guild", "channel", "reply_part", "s")).toBeNull();
+      expect((await store.current("guild", "channel", "message", "shared"))?.revisionId).toBe(first.get("shared"));
+      expect((await store.current("guild", "channel", "message", "extended"))?.revisionId).toBe(first.get("extended"));
+      expect((await store.checkAncestry({ guildId: "guild", channelId: "channel", revisionIds: [(await store.current("guild", "channel", "reply_part", "d"))!.revisionId],
+        audienceUserId: null, budget: 10 })).values().next().value).toEqual({ admitted: true });
+      expect(await store.purgeExpired(now + 120_000)).toBe(1);
+      expect(await store.current("guild", "channel", "message", "extended")).toBeNull();
+      expect(await harness.revisionCount()).toBe(2);
+    });
+
     it("shares the scope row with revocation without either overwriting the other", async () => {
       const harness = await create(); const { store, revocations } = harness;
       const m = await published(store, message("m"));

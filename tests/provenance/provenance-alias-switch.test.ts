@@ -8,7 +8,7 @@ import { GuardedConversationContext, type CitedSource } from "../../src/applicat
 import type { Memory } from "../../src/application/memory/memory.js";
 import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { observedSubjectNames } from "../../src/application/memory/observed-subject-names.js";
-import { ProvenanceAdmissionGate, parseProvenanceReaderModes, type ProvenanceDecision, type ProvenanceReaderMode } from "../../src/application/provenance/provenance-admission.js";
+import { ProvenanceAdmissionGate, type ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { ProvenanceShadowWriter } from "../../src/application/provenance/provenance-shadow.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
@@ -24,11 +24,11 @@ interface Channel { fixture: ReturnType<typeof guardedFixture>; row: Memory; rec
 
 // Bob introduced himself as OldBob in one message and said he likes apples in the next. The claim cites
 // both; its nested alias cites only the introduction. Each is its own graph artifact.
-async function channel(modes: string): Promise<Channel> {
+async function channel(): Promise<Channel> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "provenance-alias-"))); close.push(() => connection.close());
   const graph = new SqliteProvenanceGraphStore(connection.database);
   const revocations = new SqliteMessageRevocationStore(connection.database);
-  const gate = new ProvenanceAdmissionGate(graph, parseProvenanceReaderModes(modes));
+  const gate = new ProvenanceAdmissionGate(graph);
   const engine = new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => true);
   const writer = new ProvenanceShadowWriter(graph); const recorded: string[] = [];
   engine.observeArtifacts(async (artifact) => { recorded.push(`${artifact.kind}:${await writer.recordArtifact({ ...artifact, at: 1_500 })}`); });
@@ -37,8 +37,7 @@ async function channel(modes: string): Promise<Channel> {
   fixture.actors.set("bob", { id: "bob", displayName: "NewBob", roleNames: [], kind: "human" });
   fixture.port.sourcesAllowed = vi.fn((sources: readonly CitedSource[]) => Promise.resolve(sources.map(() => true)));
   fixture.port.revoked = (ids): Promise<readonly boolean[]> => revocations.revoked(ids.map((messageId) => ({ guildId: "guild", channelId: "channel", messageId })));
-  fixture.port.graph = { mode: (kind): ProvenanceReaderMode => gate.mode(kind),
-    decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
+  fixture.port.graph = { decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
   const context = await GuardedConversationContext.open(fixture.port, { count: 10, budget: 4_000, burstIds: [] });
   const row = (await engine.ingest(fixtureMemoryIngest({ guildId: "guild", channelId: "channel", channelMode: "shared", assertedByUserId: "bob", sourceMessageId: "fact",
     source: "live", now: 1_000, context, proposals: [{ action: "upsert", audience: "guild", kind: "preference", ownerUserId: null, subjectType: "member", subjectId: "bob",
@@ -53,7 +52,7 @@ const aliasRows = async (lease: GuardedConversationContext, row: Memory): Promis
 
 describe("identity aliases read through the provenance graph", () => {
   it("records the claim and its alias separately, and admits the alias as one graph input", async () => {
-    const { row, recorded, open } = await channel("alias=v2");
+    const { row, recorded, open } = await channel();
     expect(observedSubjectNames(row).map((name) => name.value)).toContain("OldBob");
     expect(recorded).toEqual(expect.arrayContaining(["claim:published", "alias:published"]));
     const lease = await open();
@@ -64,7 +63,7 @@ describe("identity aliases read through the provenance graph", () => {
   });
 
   it("keeps the alias when only the enclosing claim's other source is revoked", async () => {
-    const { row, revoke, open } = await channel("alias=v2,claim=v2");
+    const { row, revoke, open } = await channel();
     await revoke("fact");
     const lease = await open();
     expect(await lease.memories([row], true)).toEqual([]);
@@ -72,7 +71,7 @@ describe("identity aliases read through the provenance graph", () => {
   });
 
   it("needs fresh independent profile evidence once the alias's own source is revoked", async () => {
-    const { fixture, row, revoke, open } = await channel("alias=v2");
+    const { fixture, row, revoke, open } = await channel();
     await revoke("intro");
     expect(await aliasRows(await open(), row)).toEqual([]);
     fixture.actors.get("bob")!.displayName = "OldBob";
@@ -80,12 +79,5 @@ describe("identity aliases read through the provenance graph", () => {
     expect(await aliasRows(lease, row)).toEqual(["OldBob"]);
     // The fresh profile proof is complete on its own; nothing came through the graph.
     expect(lease.provenance("OldBob is Bob.")!.coverage).toBe("complete");
-  });
-
-  it("keeps the carried v1 path when aliases read v1", async () => {
-    const { row, open } = await channel("");
-    const lease = await open();
-    expect(await aliasRows(lease, row)).toEqual(["OldBob"]);
-    expect(lease.provenance("OldBob is Bob.")!.dependencies.map((dependency) => dependency.messageId)).toContain("intro");
   });
 });

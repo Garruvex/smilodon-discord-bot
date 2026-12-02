@@ -1,6 +1,6 @@
 {
-  "id": "ea55e33f-66c9-48d6-a628-ef19938e863a",
-  "prevId": "123c116a-578f-4420-a8c2-095715df1685",
+  "id": "69f07dd4-ca17-4126-bd17-f3ea05444d15",
+  "prevId": "ea55e33f-66c9-48d6-a628-ef19938e863a",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3397,9 +3397,30 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
+        "provenance_revisions_expires_idx": {
+          "name": "provenance_revisions_expires_idx",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "provenance_revisions_version_idx": {
           "name": "provenance_revisions_version_idx",
           "columns": [

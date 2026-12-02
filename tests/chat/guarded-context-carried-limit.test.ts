@@ -3,19 +3,22 @@ import { GuardedConversationContext } from "../../src/application/chat/guarded-c
 import { contextProvenanceLimits } from "../../src/application/chat/context-provenance.js";
 import { hashContent } from "../../src/application/assets/content-hash.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { SocialOutputSuppressed } from "../../src/application/chat/message-origin-store.js";
 import { suppressionSite } from "../../src/application/diagnostics/chat-diagnostics.js";
 
 const policy = { count: 40, budget: 12000, burstIds: [] };
 
 // Production 2026-11-23: in a channel where the bot had been chatting, direct mentions were
-// suppressed before the model was called. Earlier bot replies carry the messages their proofs
-// cite; history kept adding evidence after that, so evidence + carried passed the proof limit
-// and the turn could no longer build any provenance.
+// suppressed before the model was called. Earlier bot replies carried the messages their proofs
+// cite, so evidence + carried passed the proof limit and the turn could no longer build any
+// provenance. Now an earlier reply is one input and its ancestry stays in the graph.
 describe("guarded context carried-dependency limit", () => {
-  it.each([["newer", 50_000], ["older", 5_000]])("still builds a proof when history holds %s bot replies whose proofs cite many messages", async (_label, botTime) => {
+  it.each([["newer", 50_000], ["older", 5_000]])("keeps %s bot replies whose proofs cite many messages, each as one input", async (_label, botTime) => {
     const fixture = guardedFixture(guardedEvent("current", 100_000, "<@bot> hi"));
+    // The cited messages are older than the fixture holds; they are still in Discord.
     fixture.port.sourcesAllowed = vi.fn((sources: readonly unknown[]) => Promise.resolve(sources.map(() => true)));
+    fixtureGraph(fixture);
     const template = (await GuardedConversationContext.open(fixture.port, policy)).provenance("template")!;
     expect(template).not.toBeNull();
 
@@ -32,14 +35,10 @@ describe("guarded context carried-dependency limit", () => {
     }
 
     const lease = await GuardedConversationContext.open(fixture.port, policy);
-    // Every person's message in the window survives; only bot replies give way to the limit.
+    // Every message in the window survives: a reply's citations no longer count against the proof.
     const kept = lease.history.map((event) => event.messageId);
     expect(kept.filter((id) => id.startsWith("human-"))).toHaveLength(30);
-    expect(kept.filter((id) => id.startsWith("bot-")).length).toBeGreaterThan(0);
-    expect(kept.filter((id) => id.startsWith("bot-")).length).toBeLessThan(4);
-    // Newer bot replies are kept before older ones.
-    expect(kept).toContain("bot-3");
-    expect(kept).not.toContain("bot-0");
+    expect(kept.filter((id) => id.startsWith("bot-"))).toEqual(["bot-0", "bot-1", "bot-2", "bot-3"]);
     // History stays in chronological order.
     expect([...lease.history].sort((a, b) => a.timestampMs - b.timestampMs)).toEqual(lease.history);
     const proof = lease.provenance("answer");    expect(proof).not.toBeNull();

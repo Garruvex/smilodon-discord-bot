@@ -19,6 +19,9 @@ import { createSqliteDatabaseConnection } from "../infrastructure/database/sqlit
 import { SqliteMemoryRepository } from "../infrastructure/persistence/sqlite-memory-repository.js";
 import { SqliteChatStateStore } from "../infrastructure/persistence/sqlite-chat-state-store.js";
 import { syntheticReplaySource, syntheticReplayConfiguration } from "../application/chat/synthetic-replay-context.js";
+import { ProvenanceAdmissionGate } from "../application/provenance/provenance-admission.js";
+import { ProvenanceShadowWriter } from "../application/provenance/provenance-shadow.js";
+import { SqliteProvenanceGraphStore } from "../infrastructure/persistence/sqlite-provenance-graph-store.js";
 import type { GuardedContextSource } from "../application/chat/guarded-conversation-context.js";
 import { resolveChannelMemoryMode } from "../application/memory/memory-channel-policy.js";
 
@@ -56,6 +59,9 @@ if (args.includes("--help")) {
   let now = manifest.turns[0]!.timestampMs; const clock = (): number => now;
   const directory = await mkdtemp(join(tmpdir(), "character-replay-")); const connection = createSqliteDatabaseConnection(directory);
   const repository = new SqliteMemoryRepository(connection.database);
+  // Earlier replies are admitted through the graph, as in a live channel; each delivered reply is recorded
+  // there when it is delivered. Nobody in a consented replay has forgotten anything or opted out.
+  const graph = new SqliteProvenanceGraphStore(connection.database); const gate = new ProvenanceAdmissionGate(graph); const writer = new ProvenanceShadowWriter(graph);
   const memoryEngine = createGuardedMemoryEngine(repository, null, logger, undefined, utility, null, (id) => Promise.resolve(id === botId), () => true, () => null, clock);
   const runtime = new CharacterRuntime(profiles, repository, utility.generateCharacterData ? { generateCharacterData: utility.generateCharacterData.bind(utility) } : null, provider, undefined, null, clock);
   const conversation = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), memoryEngine,
@@ -68,20 +74,27 @@ if (args.includes("--help")) {
         author: { id: turn.speakerId, displayName: `Member-${turn.speakerId.slice(-4)}`, roleNames: [], kind: "human" as const } };
       sources.set(event.messageId, { event, origin: "human", provenance: null });
       const port = syntheticReplaySource({ guildId, channelId: turn.channelId, sourceMessageId: event.messageId, actorId: turn.speakerId }, sources,
-        resolveChannelMemoryMode(current().chat.channelMemoryModes, turn.channelId));
+        resolveChannelMemoryMode(current().chat.channelMemoryModes, turn.channelId), {
+          sourcesAllowed: (cited) => Promise.resolve(cited.map(() => true)), revoked: (ids) => Promise.resolve(ids.map(() => false)),
+          graph: { decide: (kind, candidates, audienceUserId) => gate.decideDetailed(kind, { guildId, channelId: turn.channelId, audienceUserId }, candidates) } });
       conversation.observe(guildId, turn.channelId, event);
       const response = await conversation.run({ guildId, channelId: turn.channelId, sourceMessageId: event.messageId,
         channelHistoryEnabled: true, guardedContextPort: port, configurationContext: persona, personality, personaDrift: null, examplePool: [], loreChunks: [],
         currentUser: { id: turn.speakerId, displayName: event.authorDisplayName, roleNames: [] }, mentionedUsers: [],
         message: turn.message, replyChain: [], channelHistory: [], images: [], webSearchMode: "off", imageGenerationEnabled: false, includeSources: false,
         interaction: "direct_mention", botUserId: botId, currentEvent: { type: "message", messageId: event.messageId, timestampMs: now, channelId: turn.channelId,
-          authorId: turn.speakerId, mentionedUserIds: [], replyToMessageId: null }, channelMemoryModes: current().chat.channelMemoryModes }, (reply) => {
+          authorId: turn.speakerId, mentionedUserIds: [], replyToMessageId: null }, channelMemoryModes: current().chat.channelMemoryModes }, async (reply) => {
           reply.characterDeliveryProof = [{ messageId: `bot-${event.messageId}`, content: reply.text }];
           const delivered = { messageId: `bot-${event.messageId}`, channelId: turn.channelId, timestampMs: now + 0.5, authorId: botId, authorDisplayName: "Character",
             content: reply.text, imageCount: 0, replyToMessageId: event.messageId, replyToAuthorId: turn.speakerId, author: { id: botId, kind: "bot" as const, displayName: "Character", roleNames: [] } };
           sources.set(delivered.messageId, { event: delivered, origin: "chat", sourceMessageId: event.messageId, provenance: reply.contextProvenance ?? null });
+          if (reply.contextProvenance) {
+            await writer.recordReplyPart({ guildId, channelId: turn.channelId, messageId: delivered.messageId, origin: "chat", sourceMessageId: event.messageId, createdAt: now,
+              contextProvenance: reply.contextProvenance }, reply.contextProvenance.dependencies.map((dependency) => ({ messageId: dependency.messageId,
+              origin: sources.get(dependency.messageId)?.origin === "chat" ? "chat" as const : "human" as const, direct: true, carriers: [] })));
+          }
           conversation.observe(guildId, turn.channelId, delivered);
-          return Promise.resolve(reply.text);
+          return reply.text;
         });
       await conversation.drain();
       return { timestampMs: now, speakerId: turn.speakerId, channelId: turn.channelId, expected: turn.expected,

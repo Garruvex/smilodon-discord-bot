@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "0f6d8a2f-2c22-478d-bdb8-b0851b143282",
-  "prevId": "1fa08bbf-5aa3-46d4-8db9-f9d18d594d86",
+  "id": "462360d4-3ffa-464a-86b3-c406eac25754",
+  "prevId": "0f6d8a2f-2c22-478d-bdb8-b0851b143282",
   "tables": {
     "channel_summary_checkpoints": {
       "name": "channel_summary_checkpoints",
@@ -1847,9 +1847,23 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {
+        "provenance_revisions_expires_idx": {
+          "name": "provenance_revisions_expires_idx",
+          "columns": [
+            "expires_at"
+          ],
+          "isUnique": false
+        },
         "provenance_revisions_version_idx": {
           "name": "provenance_revisions_version_idx",
           "columns": [

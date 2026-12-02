@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 
 import { chunked } from "../../application/chat/message-revocation-store.js";
@@ -9,7 +9,10 @@ import {
   type ProvenanceAdmission, type ProvenanceAncestryCheck, type ProvenanceDescendant, type ProvenanceGraphStore, type ProvenanceMessageSource, type ProvenanceParent, type ProvenancePublication, type ProvenancePublishResult, type ProvenanceRevisionKind,
 } from "../../application/provenance/provenance-graph.js";
 import * as schema from "../database/sqlite-schema.js";
-import { ancestorCountQuery, ancestorMessagesQuery, currentDescendantsQuery, toAncestorMessages, toDescendants, ancestryCountsQuery, ancestryProblemsQuery, ancestryRevokedQuery, toAdmissions, checkAncestry, checkParents, newMessageRevisions, revisionValues, uniqueParents, type ParentRow } from "./provenance-graph-shared.js";
+import { ancestorCountQuery, ancestorMessagesQuery, currentDescendantsQuery, toAncestorMessages, toDescendants, ancestryCountsQuery, ancestryProblemsQuery, ancestryRevokedQuery, toAdmissions, checkAncestry, checkParents, inheritedExpiry, newMessageRevisions, requestedExpiry, revisionValues, uniqueParents, type ParentRow } from "./provenance-graph-shared.js";
+
+// A revision past its expiry no longer counts for any reader, whether or not it has been purged yet.
+const unexpired = (now: number): SQL | undefined => or(isNull(schema.provenanceRevisions.expiresAt), gt(schema.provenanceRevisions.expiresAt, new Date(now)));
 
 export class SqliteProvenanceGraphStore implements ProvenanceGraphStore {
   public constructor(private readonly database: BetterSQLite3Database<typeof schema>) {}
@@ -26,7 +29,7 @@ export class SqliteProvenanceGraphStore implements ProvenanceGraphStore {
         const rows: ParentRow[] = [];
         for (const chunk of chunked([...new Set(parents.map((parent) => parent.revisionId))])) {
           rows.push(...transaction.select({ id: schema.provenanceRevisions.id, guildId: schema.provenanceRevisions.guildId, channelId: schema.provenanceRevisions.channelId,
-            state: schema.provenanceRevisions.state, ordinal: schema.provenanceRevisions.ordinal }).from(schema.provenanceRevisions)
+            state: schema.provenanceRevisions.state, ordinal: schema.provenanceRevisions.ordinal, expiresAt: schema.provenanceRevisions.expiresAt }).from(schema.provenanceRevisions)
             .where(inArray(schema.provenanceRevisions.id, chunk)).all());
         }
         checkParents({ ...input, parents }, rows, ordinal);
@@ -37,7 +40,7 @@ export class SqliteProvenanceGraphStore implements ProvenanceGraphStore {
         if (transaction.select({ id: schema.provenanceRevisions.id }).from(schema.provenanceRevisions)
           .where(and(artifact, eq(schema.provenanceRevisions.version, input.version))).get()) throw new ProvenancePublicationRefused("duplicate_version");
         const id = randomUUID();
-        transaction.insert(schema.provenanceRevisions).values(revisionValues(input, id, ordinal)).run();
+        transaction.insert(schema.provenanceRevisions).values(revisionValues(input, id, ordinal, inheritedExpiry(input, rows))).run();
         for (const chunk of chunked(parents)) {
           transaction.insert(schema.provenanceEdges).values(chunk.map((parent) => ({ childId: id, parentId: parent.revisionId, projection: parent.projection,
             representationHash: parent.representationHash, assetsHash: parent.assetsHash ?? null }))).run();
@@ -56,7 +59,8 @@ export class SqliteProvenanceGraphStore implements ProvenanceGraphStore {
     }
   }
 
-  public ensureMessages(guildId: string, channelId: string, messages: readonly ProvenanceMessageSource[], at: number): Promise<ReadonlyMap<string, string>> {
+  public ensureMessages(guildId: string, channelId: string, messages: readonly ProvenanceMessageSource[], at: number, expiresAt: number | null = null): Promise<ReadonlyMap<string, string>> {
+    const expiry = requestedExpiry(expiresAt); const revisions = schema.provenanceRevisions;
     const unique = [...new Map(messages.map((message) => [message.messageId, message])).values()];
     const scopes = schema.messageRevocationScopes; const current = schema.provenanceCurrent;
     return Promise.resolve(this.database.transaction((transaction) => {
@@ -69,7 +73,13 @@ export class SqliteProvenanceGraphStore implements ProvenanceGraphStore {
         for (const row of transaction.select({ messageId: schema.messageRevocations.messageId }).from(schema.messageRevocations).where(and(eq(schema.messageRevocations.guildId, guildId),
           eq(schema.messageRevocations.channelId, channelId), inArray(schema.messageRevocations.messageId, chunk))).all()) revoked.add(row.messageId);
       }
-      const created = newMessageRevisions(guildId, channelId, unique.filter((message) => !found.has(message.messageId) && !revoked.has(message.messageId)), base, at);
+      // A message revision lives as long as its longest-lived user: a durable one clears its expiry, an
+      // expiring one only ever extends it. Children took their expiry when published and keep it.
+      for (const chunk of chunked([...found.values()])) {
+        transaction.update(revisions).set({ expiresAt: expiry }).where(and(inArray(revisions.id, chunk),
+          expiry ? lt(revisions.expiresAt, expiry) : isNotNull(revisions.expiresAt))).run();
+      }
+      const created = newMessageRevisions(guildId, channelId, unique.filter((message) => !found.has(message.messageId) && !revoked.has(message.messageId)), base, at, expiry);
       for (const chunk of chunked(created)) {
         transaction.insert(schema.provenanceRevisions).values(chunk.map((entry) => entry.revision)).run();
         transaction.insert(current).values(chunk.map((entry) => entry.pointer)).run();
@@ -86,7 +96,7 @@ export class SqliteProvenanceGraphStore implements ProvenanceGraphStore {
     for (const chunk of chunked([...new Set(artifactIds)])) {
       for (const row of this.database.select({ artifactId: current.artifactId, revisionId: current.revisionId, outputHash: revision.outputHash }).from(current)
         .innerJoin(revision, eq(revision.id, current.revisionId)).where(and(eq(current.guildId, guildId), eq(current.channelId, channelId), eq(current.kind, kind),
-          inArray(current.artifactId, chunk))).all()) found.set(row.artifactId, { revisionId: row.revisionId, outputHash: row.outputHash });
+          inArray(current.artifactId, chunk), unexpired(Date.now()))).all()) found.set(row.artifactId, { revisionId: row.revisionId, outputHash: row.outputHash });
     }
     return Promise.resolve(found);
   }
@@ -100,10 +110,16 @@ export class SqliteProvenanceGraphStore implements ProvenanceGraphStore {
   public currentMany(guildId: string, channelId: string, kind: ProvenanceRevisionKind, artifactIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
     const current = schema.provenanceCurrent; const found = new Map<string, string>();
     for (const chunk of chunked([...new Set(artifactIds)])) {
-      for (const row of this.database.select({ artifactId: current.artifactId, revisionId: current.revisionId }).from(current).where(and(eq(current.guildId, guildId),
-        eq(current.channelId, channelId), eq(current.kind, kind), inArray(current.artifactId, chunk))).all()) found.set(row.artifactId, row.revisionId);
+      for (const row of this.database.select({ artifactId: current.artifactId, revisionId: current.revisionId }).from(current)
+        .innerJoin(schema.provenanceRevisions, eq(schema.provenanceRevisions.id, current.revisionId)).where(and(eq(current.guildId, guildId),
+          eq(current.channelId, channelId), eq(current.kind, kind), inArray(current.artifactId, chunk), unexpired(Date.now()))).all()) found.set(row.artifactId, row.revisionId);
     }
     return Promise.resolve(found);
+  }
+
+  public purgeExpired(now: number): Promise<number> {
+    // Edges and current pointers go with their revision (ON DELETE CASCADE).
+    return Promise.resolve(this.database.delete(schema.provenanceRevisions).where(lte(schema.provenanceRevisions.expiresAt, new Date(now))).run().changes);
   }
 
   public retract(guildId: string, channelId: string, kind: ProvenanceRevisionKind, artifactId: string, revisionId: string): Promise<boolean> {

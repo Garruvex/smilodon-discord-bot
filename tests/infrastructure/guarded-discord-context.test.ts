@@ -13,6 +13,8 @@ import { classifySimpleTurn } from "../../src/application/chat/simple-exchange.j
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
 import { SqliteMessageOriginStore } from "../../src/infrastructure/persistence/sqlite-message-origin-store.js";
+import type { MessageOriginStore } from "../../src/application/chat/message-origin-store.js";
+import { productionProvenance } from "../helpers/production-provenance.js";
 import { SqliteMessageRevocationStore } from "../../src/infrastructure/persistence/sqlite-message-revocation-store.js";
 import { freshProfile } from "../helpers/settings-fixtures.js";
 import { captureDiagnosticLogger } from "../helpers/diagnostic-logger.js";
@@ -21,16 +23,21 @@ const close: (() => void)[] = [];
 afterEach(() => close.splice(0).forEach((cleanup) => cleanup()));
 function fixture(warm: boolean): {
   support: ChatTurnSupport; current: Message; old: Message; repository: SqliteMemoryRepository;
-  messages: Map<string, Message>; origins: SqliteMessageOriginStore; client: EventEmitter; profile: ReturnType<typeof freshProfile>; policy: SocialChatEligibility; members: Map<string, GuildMember>; fetchMember: ReturnType<typeof vi.fn>;
+  messages: Map<string, Message>; origins: MessageOriginStore; client: EventEmitter; profile: ReturnType<typeof freshProfile>; policy: SocialChatEligibility; members: Map<string, GuildMember>; fetchMember: ReturnType<typeof vi.fn>;
   records: ReturnType<typeof captureDiagnosticLogger>["records"]; revocations: SqliteMessageRevocationStore;
 } {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-discord-"))); close.push(() => connection.close());
-  const repository = new SqliteMemoryRepository(connection.database); const origins = new SqliteMessageOriginStore(connection.database);
+  const repository = new SqliteMemoryRepository(connection.database);
+  // Production's wiring: a reply recorded with its inputs is published to the graph, which admits it later.
+  const provenance = productionProvenance(connection.database, new SqliteMessageOriginStore(connection.database)); const origins = provenance.origins;
   const profile = freshProfile(); profile.features.chatbot = true; profile.features.channelHistory = true; profile.channels.chatbot = new Set(["channel"]); profile.roles.chatbot = new Set(["chat-role"]);
   const policy = new SocialChatEligibility({ ownerUserIds: new Set() } as unknown as ApplicationConfiguration,
     { find: () => profile } as unknown as GuildConfigurationProvider, origins, null);
+  policy.bindProvenanceGate(provenance.gate);
   policy.bindGuardedForgetPolicy((message) => repository.isSourceForgotten({ guildId: profile.guildId, subjectId: message.author.id,
-    topic: "*", slot: `source:${message.id}`, channelId: message.channelId, sourceTimestampMs: message.createdTimestamp }));
+    topic: "*", slot: `source:${message.id}`, channelId: message.channelId, sourceTimestampMs: message.createdTimestamp }), undefined,
+  (guildId, channelId, sources) => repository.sourcesForgotten(sources.map((item) => ({
+    guildId, subjectId: item.authorId, topic: "*", slot: `source:${item.messageId}`, channelId, sourceTimestampMs: item.timestampMs }))));
   const members = new Map<string, GuildMember>(); const messages = new Map<string, Message>();
   const fetchMember = vi.fn((input: { user: string }) => {
     const member = members.get(input.user) ?? null;
@@ -69,7 +76,7 @@ describe("Discord context guard", () => {
     const bot = { ...old, id: "derived", content: "DERIVED", createdTimestamp: 2000, author: { ...old.author, id: "bot", bot: true }, reference: null } as Message;
     messages.set(bot.id, bot);
     await origins.record({ guildId: profile.guildId, channelId: "channel", messageId: bot.id, origin: "chat", sourceMessageId: current.id,
-      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp });
+      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp }, prior.graphInputs());
     messages.delete(old.id);
     const open = async (): Promise<GuardedConversationContext> => GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
     // The same message ID revoked in another channel changes nothing here.
@@ -90,7 +97,7 @@ describe("Discord context guard", () => {
     const bot = { ...old, id: "answer", content: "ANSWER", createdTimestamp: 2000, author: { ...old.author, id: "bot", bot: true }, reference: null } as Message;
     messages.set(bot.id, bot);
     await origins.record({ guildId: profile.guildId, channelId: "channel", messageId: bot.id, origin: "chat", sourceMessageId: current.id,
-      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp });
+      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp }, prior.graphInputs());
     await revocations.revoke({ guildId: profile.guildId, channelId: "channel", messageIds: [bot.id], revokedAt: 3000 });
     const next = await GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
     expect(next.history.map((event) => event.messageId)).toEqual(["old"]);
@@ -119,7 +126,7 @@ describe("Discord context guard", () => {
     const bot = { ...old, id: "answer", content: "sure", createdTimestamp: current.createdTimestamp + 50, author: { ...old.author, id: "bot", bot: true }, reference: null } as Message;
     messages.set(bot.id, bot);
     await origins.record({ guildId: profile.guildId, channelId: "channel", messageId: bot.id, origin: "chat", sourceMessageId: current.id,
-      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp });
+      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp }, prior.graphInputs());
     const later = { ...current, id: "later", content: "and tomorrow?", createdTimestamp: current.createdTimestamp + 100 } as Message; messages.set(later.id, later);
     const next = await GuardedConversationContext.open(support.createContextPort(later), { count: 40, budget: 12000, burstIds: [] });
     expect(next.history.find((event) => event.messageId === bot.id)).toMatchObject({ replyToMessageId: current.id, replyToAuthorId: current.author.id });
@@ -131,7 +138,7 @@ describe("Discord context guard", () => {
     const bot = { ...old, id: "derived", content: "DERIVED_SECRET", createdTimestamp: 2000, author: { ...old.author, id: "bot", bot: true }, reference: null } as Message;
     messages.set(bot.id, bot);
     await origins.record({ guildId: profile.guildId, channelId: "channel", messageId: bot.id, origin: "chat", sourceMessageId: current.id,
-      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp });
+      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp }, prior.graphInputs());
     if (kind === "user") profile.chat.contextOptOutUserIds = ["bob"];
     else { profile.chat.contextOptOutRoleIds = ["private-role"]; members.get("bob")!.roles.cache.set("private-role", { id: "private-role", name: "Private" } as never); }
     const next = await GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
@@ -147,7 +154,7 @@ describe("Discord context guard", () => {
     const bot = { ...old, id: "derived", content: "DERIVED", createdTimestamp: 2000, author: { ...old.author, id: "bot", bot: true }, reference: null } as Message;
     messages.set(bot.id, bot);
     await origins.record({ guildId: profile.guildId, channelId: "channel", messageId: bot.id, origin: "chat", sourceMessageId: current.id,
-      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp });
+      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp }, prior.graphInputs());
     expect(prior.provenance(bot.content)?.dependencies.map((dependency) => dependency.messageId)).toContain("old");
     // The cited message is deleted from Discord; the reply that used it stays usable.
     messages.delete("old");
@@ -155,7 +162,10 @@ describe("Discord context guard", () => {
     const next = await GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
     expect(next.history.map((event) => event.messageId)).toContain("derived");
     expect(fetch).not.toHaveBeenCalledWith(expect.objectContaining({ message: "old" }));
-    expect(next.provenance("again")?.dependencies.map((dependency) => dependency.messageId)).toEqual(expect.arrayContaining(["derived", "old"]));
+    // The reply is one input; what it cites is reached through the graph, not copied into the new proof.
+    const again = next.provenance("again");
+    expect(again?.dependencies.map((dependency) => dependency.messageId)).toContain("derived");
+    expect(again?.dependencies.map((dependency) => dependency.messageId)).not.toContain("old");
     // Forgetting the cited message, or its author opting out, removes the reply from context.
     await repository.recordForgetCutoff({ guildId: profile.guildId, subjectId: "bob", topic: "*", slot: "source:old", scopeKey: "*", cutoff: 5000 });
     const forgotten = await GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
@@ -171,7 +181,7 @@ describe("Discord context guard", () => {
     const bot = { ...old, id: "joined", content: "same here", createdTimestamp: 2000, author: { ...old.author, id: "bot", bot: true }, reference: null } as Message;
     messages.set(bot.id, bot);
     await origins.record({ guildId: profile.guildId, channelId: "channel", messageId: bot.id, origin: "chat", sourceMessageId: old.id,
-      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp });
+      contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp }, prior.graphInputs());
     const next = await GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
     expect(next.history.find((event) => event.messageId === "joined")).toMatchObject({ replyToMessageId: "old", replyToAuthorId: "bob" });
   });

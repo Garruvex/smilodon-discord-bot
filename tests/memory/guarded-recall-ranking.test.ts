@@ -11,6 +11,8 @@ import type { CandidateQuery, RecallCandidates } from "../../src/application/mem
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
 import { fixtureMemoryIngest } from "../helpers/approved-memory-fixture.js";
+import type { ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
+import { fixtureGraph, type FixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 
 // The repository's candidate order is a storage detail. Recall must rank every eligible candidate
@@ -34,14 +36,15 @@ interface RecallOptions { embeddings?: EmbeddingsClient; audienceUserId?: string
 
 // Guarded recall takes its query from the turn's own message, so the question is part of the setup.
 async function setup(taught: readonly Taught[], question = "kilimanjaro?"): Promise<{
-  repository: OrderedRepository; fixture: ReturnType<typeof guardedFixture>; sourceOf: Map<string, string>;
-  recall: (options?: RecallOptions) => Promise<{ statements: string[]; dependencies: string[] }>;
+  repository: OrderedRepository; fixture: ReturnType<typeof guardedFixture>; sourceOf: Map<string, string>; graph: FixtureGraph;
+  recall: (options?: RecallOptions) => Promise<{ statements: string[]; lineage: string[] }>;
 }> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-recall-ranking-"))); close.push(() => connection.close());
   const repository = new OrderedRepository(connection.database);
   const engine = new DefaultMemoryEngine(repository, null, null, limits, null, null, null, () => true);
   const fixture = guardedFixture(guardedEvent("question", 90_000, question));
   fixture.actors.set("bob", { id: "bob", displayName: "bob", roleNames: [], kind: "human" });
+  const graph = fixtureGraph(fixture, { memories: repository });
   const sourceOf = new Map<string, string>();
   for (const [index, entry] of taught.entries()) {
     // Each claim cites its own message, so the output proof shows which claims were retained.
@@ -58,14 +61,14 @@ async function setup(taught: readonly Taught[], question = "kilimanjaro?"): Prom
     fixture.add(event); sourceOf.set(entry.statement, event.messageId);
   }
   repository.order = taught.map((entry) => entry.statement);
-  return { repository, fixture, sourceOf, recall: async (options = {}): Promise<{ statements: string[]; dependencies: string[] }> => {
+  return { repository, fixture, sourceOf, graph, recall: async (options = {}): Promise<{ statements: string[]; lineage: string[] }> => {
     const recaller = new DefaultMemoryEngine(repository, options.embeddings ?? null, (options.logger ?? null) as never, { ...limits, maxSelectedChars: options.maxSelectedChars ?? limits.maxSelectedChars }, null, null, null, () => true);
     fixture.port.audienceUserId = options.audienceUserId ?? null;
     const lease = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 12_000, burstIds: [] });
     const result = await recaller.recall({ guildId: "guild", channelId: "channel", userId: "alice", message: question, recentHistory: [],
       subjectIds: ["alice"], now: 100_000, context: lease, requireTopicalMatch: true });
     return { statements: result.memories.map((memory) => memory.statement),
-      dependencies: lease.provenance("answer")?.dependencies.map((dependency) => dependency.messageId) ?? [] };
+      lineage: [...lease.lineageMessageIds] };
   } };
 }
 
@@ -81,11 +84,11 @@ describe("guarded recall ranks before it budgets", () => {
 
   it("returns the only exact match when twenty other claims come first", async () => {
     const { recall, sourceOf } = await setup([...fillers(20), { statement: target }]);
-    const { statements, dependencies } = await recall();
+    const { statements, lineage } = await recall();
     expect(statements).toEqual([target]);
-    // Claims that were not selected add nothing to the reply's proof.
-    expect(dependencies).toContain(sourceOf.get(target));
-    for (const filler of fillers(20)) expect(dependencies).not.toContain(sourceOf.get(filler.statement));
+    // Claims that were not selected add nothing to the reply's lineage.
+    expect(lineage).toContain(sourceOf.get(target));
+    for (const filler of fillers(20)) expect(lineage).not.toContain(sourceOf.get(filler.statement));
   });
 
   it("returns the only exact match after three 1,000-character claims", async () => {
@@ -102,9 +105,9 @@ describe("guarded recall ranks before it budgets", () => {
   it("keeps a revoked match out even when it ranks first", async () => {
     const { recall, fixture, sourceOf } = await setup([{ statement: target }, ...fillers(20)]);
     fixture.denied.add(sourceOf.get(target)!);
-    const { statements, dependencies } = await recall();
+    const { statements, lineage } = await recall();
     expect(statements).toEqual([]);
-    expect(dependencies).not.toContain(sourceOf.get(target));
+    expect(lineage).not.toContain(sourceOf.get(target));
   });
 
   it("keeps another member's private match out", async () => {
@@ -143,16 +146,18 @@ describe("guarded recall checks sources in batches", () => {
 
   it("excludes high-scoring rows whose source is revoked or forgotten", async () => {
     const taught = [{ statement: "kilimanjaro summit at dawn" }, { statement: "kilimanjaro base camp" }, ...fillers(20), { statement: target }];
-    const { recall, fixture, sourceOf } = await setup(taught);
+    const { recall, fixture, sourceOf, graph } = await setup(taught);
+    await graph.revoke([sourceOf.get("kilimanjaro summit at dawn")!]);
     ports(fixture, new Set([sourceOf.get("kilimanjaro summit at dawn")!]), new Set([sourceOf.get("kilimanjaro base camp")!]));
     expect((await recall()).statements).toEqual([target]);
   });
 
-  it("fails closed when the batched revocation check fails", async () => {
+  it("fails closed when the graph check of the stored claims fails", async () => {
     const { recall, fixture } = await setup([{ statement: target }, ...fillers(5)]);
-    // Only checks that reach the stored claims' sources fail; the turn's own message still checks out.
-    fixture.port.revoked = (ids): Promise<readonly boolean[]> => ids.some((id) => id.startsWith("taught-"))
-      ? Promise.reject(new Error("database unavailable")) : Promise.resolve(ids.map(() => false));
+    // Only the claim decision fails; the turn's own message still checks out.
+    const graph = fixture.port.graph!;
+    fixture.port.graph = { decide: (kind, candidates, audienceUserId, signal): Promise<readonly ProvenanceDecision[]> => kind === "claim"
+      ? Promise.reject(new Error("database unavailable")) : graph.decide(kind, candidates, audienceUserId, signal) };
     expect((await recall()).statements).toEqual([]);
   });
 });

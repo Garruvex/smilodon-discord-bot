@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { hashContent } from "../../src/application/assets/content-hash.js";
 import { bindProvenanceOutput, contextProvenanceLimits, type ContextProvenance } from "../../src/application/chat/context-provenance.js";
 import { GuardedConversationContext, type CitedSource } from "../../src/application/chat/guarded-conversation-context.js";
-import { ProvenanceAdmissionGate, type ProvenanceDecision, type ProvenanceReaderMode } from "../../src/application/provenance/provenance-admission.js";
+import { ProvenanceAdmissionGate, type ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { ProvenanceShadowWriter } from "../../src/application/provenance/provenance-shadow.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMessageRevocationStore } from "../../src/infrastructure/persistence/sqlite-message-revocation-store.js";
@@ -19,21 +19,19 @@ const close: (() => void)[] = [];
 afterEach(() => { for (const cleanup of close.splice(0)) cleanup(); });
 
 // The production shape from 2026-11-23: 30 recent human messages and 4 recent bot replies, each reply
-// citing 30 older messages outside the window. v1 carries every citation and has to drop replies;
-// the graph keeps their ancestry, so each reply costs one input.
-interface Channel { fixture: ReturnType<typeof guardedFixture>; revocations: SqliteMessageRevocationStore; writer: ProvenanceShadowWriter; setMode: (mode: ProvenanceReaderMode) => void }
-async function channel(input: { mode: ProvenanceReaderMode; overlap?: boolean; forgotten?: (source: CitedSource) => boolean }): Promise<Channel> {
+// citing 30 older messages outside the window. The graph keeps their ancestry, so each reply costs one
+// input and none has to give way to the others' citations.
+interface Channel { fixture: ReturnType<typeof guardedFixture>; revocations: SqliteMessageRevocationStore; writer: ProvenanceShadowWriter }
+async function channel(input: { overlap?: boolean; forgotten?: (source: CitedSource) => boolean }): Promise<Channel> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "provenance-history-"))); close.push(() => connection.close());
   const graph = new SqliteProvenanceGraphStore(connection.database);
   const revocations = new SqliteMessageRevocationStore(connection.database);
-  let mode = input.mode;
-  const gate = new ProvenanceAdmissionGate(graph, () => mode);
+  const gate = new ProvenanceAdmissionGate(graph);
   const fixture = guardedFixture(guardedEvent("current", 100_000, "<@bot> hi"));
   const allowed = vi.fn((sources: readonly CitedSource[]) => Promise.resolve(sources.map((source) => !input.forgotten?.(source))));
   fixture.port.sourcesAllowed = allowed;
   fixture.port.revoked = (ids): Promise<readonly boolean[]> => revocations.revoked(ids.map((messageId) => ({ guildId: "guild", channelId: "channel", messageId })));
-  fixture.port.graph = { mode: (kind): ProvenanceReaderMode => gate.mode(kind),
-    decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
+  fixture.port.graph = { decide: (kind, candidates, audienceUserId): Promise<ProvenanceDecision[]> => gate.decideDetailed(kind, { guildId: "guild", channelId: "channel", audienceUserId }, candidates) };
   const template = (await GuardedConversationContext.open(fixture.port, policy)).provenance("template")!;
   for (let index = 0; index < 30; index++) fixture.add(guardedEvent(`human-${index}`, 10_000 + index, `message ${index}`));
   const writer = new ProvenanceShadowWriter(graph);
@@ -47,14 +45,14 @@ async function channel(input: { mode: ProvenanceReaderMode; overlap?: boolean; f
     expect(await writer.recordReplyPart({ guildId: "guild", channelId: "channel", messageId: `bot-${reply}`, origin: "chat", contextProvenance: proof, createdAt: 60_000 + reply } as never,
       dependencies.map((dependency) => ({ messageId: dependency.messageId, origin: "human", direct: true, carriers: [] })))).toBe("published");
   }
-  return { fixture, revocations, writer, setMode: (next: ProvenanceReaderMode): void => { mode = next; } };
+  return { fixture, revocations, writer };
 }
 
 const kept = (lease: GuardedConversationContext, prefix: string): string[] => lease.history.map((event) => event.messageId).filter((id) => id.startsWith(prefix));
 
 describe("history reads earlier replies through the provenance graph", () => {
-  it.each([["disjoint", false], ["overlapping", true]])("keeps all 30 human messages and all 4 replies in v2 with %s citations", async (_label, overlap) => {
-    const { fixture } = await channel({ mode: "v2", overlap });
+  it.each([["disjoint", false], ["overlapping", true]])("keeps all 30 human messages and all 4 replies with %s citations", async (_label, overlap) => {
+    const { fixture } = await channel({ overlap });
     const lease = await GuardedConversationContext.open(fixture.port, policy);
     expect(kept(lease, "human-")).toHaveLength(30);
     expect(kept(lease, "bot-")).toEqual(["bot-0", "bot-1", "bot-2", "bot-3"]);
@@ -73,16 +71,8 @@ describe("history reads earlier replies through the provenance graph", () => {
     expect(bindProvenanceOutput(proof, "other text", destination)).toBeNull();
   });
 
-  it.each(["v1", "shadow"] as const)("keeps v1's behaviour in %s mode: replies give way to the carried limit", async (mode) => {
-    const { fixture } = await channel({ mode });
-    const lease = await GuardedConversationContext.open(fixture.port, policy);
-    expect(kept(lease, "human-")).toHaveLength(30);
-    expect(kept(lease, "bot-").length).toBeLessThan(4);
-    expect(lease.provenance("answer")!.coverage).toBe("complete");
-  });
-
   it("drops a reply whose ancestor is revoked, and one whose ancestor's author has been forgotten", async () => {
-    const { fixture, revocations } = await channel({ mode: "v2", forgotten: (source) => source.messageId.startsWith("cited-1-") });
+    const { fixture, revocations } = await channel({ forgotten: (source) => source.messageId.startsWith("cited-1-") });
     await revocations.revoke({ guildId: "guild", channelId: "channel", messageIds: ["cited-2-5"], revokedAt: 99_000 });
     const lease = await GuardedConversationContext.open(fixture.port, policy);
     expect(kept(lease, "bot-")).toEqual(["bot-0", "bot-3"]);
@@ -90,7 +80,7 @@ describe("history reads earlier replies through the provenance graph", () => {
   });
 
   it("stops the next model call and effect when an ancestor is revoked mid-turn", async () => {
-    const { fixture, revocations } = await channel({ mode: "v2" });
+    const { fixture, revocations } = await channel({});
     const lease = await GuardedConversationContext.open(fixture.port, policy);
     expect(await lease.validate("use")).toBe(true);
     await revocations.revoke({ guildId: "guild", channelId: "channel", messageIds: ["cited-3-0"], revokedAt: 99_000 });
@@ -99,24 +89,10 @@ describe("history reads earlier replies through the provenance graph", () => {
 
   it("re-checks forget and opt-out on the ancestors at an effect", async () => {
     let forget = false;
-    const { fixture } = await channel({ mode: "v2", forgotten: (source) => forget && source.messageId === "cited-0-0" });
+    const { fixture } = await channel({ forgotten: (source) => forget && source.messageId === "cited-0-0" });
     const lease = await GuardedConversationContext.open(fixture.port, policy);
     expect(await lease.validate("effect")).toBe(true);
     forget = true;
     expect(await lease.validate("effect")).toBe(false);
-  });
-
-  it("hides a reply built on graph ancestry from v1 readers after a rollback", async () => {
-    const { fixture, writer, setMode } = await channel({ mode: "v2" });
-    const turn = await GuardedConversationContext.open(fixture.port, policy);
-    const answer = turn.provenance("graph answer")!;
-    expect(await writer.recordReplyPart({ guildId: "guild", channelId: "channel", messageId: "bot-graph", origin: "chat", contextProvenance: answer, createdAt: 90_000 } as never,
-      turn.graphInputs())).toBe("published");
-    fixture.sources.set("bot-graph", { event: guardedEvent("bot-graph", 90_000, "graph answer", "bot"), origin: "chat", provenance: answer });
-    expect(kept(await GuardedConversationContext.open(fixture.port, policy), "bot-graph")).toEqual(["bot-graph"]);
-    setMode("v1");
-    const rolledBack = await GuardedConversationContext.open(fixture.port, policy);
-    expect(kept(rolledBack, "bot-graph")).toEqual([]);
-    expect(rolledBack.provenance("answer")!.coverage).toBe("complete");
   });
 });

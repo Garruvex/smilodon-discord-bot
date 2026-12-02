@@ -77,7 +77,11 @@ export const provenanceRevisions = sqliteTable("provenance_revisions", {
   subjectId: text("subject_id"), ownerId: text("owner_id"), asserterId: text("asserter_id"),
   lineage: text("lineage", { mode: "json" }).$type<ProvenanceLineage>(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  // When this revision stops counting and is purged. A child never outlives a parent: it takes the
+  // earliest expiry among its parents. Null: kept until retracted or revoked.
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
 }, (table) => [
+  index("provenance_revisions_expires_idx").on(table.expiresAt),
   uniqueIndex("provenance_revisions_version_idx").on(table.guildId, table.channelId, table.kind, table.artifactId, table.version),
   uniqueIndex("provenance_revisions_ordinal_idx").on(table.guildId, table.channelId, table.ordinal),
   index("provenance_revisions_author_idx").on(table.guildId, table.authorId),
