@@ -643,6 +643,16 @@ export class GuardedConversationContext {
     return this.claims(records, retain, now, true);
   }
 
+  // Stored claims checked as one batch and retained for this turn, with no prompt budget: a caller that
+  // filters candidates admits them all in a graph query per 128 rather than one per row.
+  public async admitStoredClaims(records: readonly Memory[], character: boolean, now = Date.now()): Promise<Memory[]> {
+    const admitted: Memory[] = [];
+    for (let index = 0; index < records.length; index += maxClaimCandidates) {
+      admitted.push(...await this.claims(records.slice(index, index + maxClaimCandidates), true, now, character, false, false));
+    }
+    return admitted;
+  }
+
   public async classificationClaims(records: readonly Memory[], now = Date.now()): Promise<Memory[]> {
     return this.claims(records, true, now, false, true);
   }

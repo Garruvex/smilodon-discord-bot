@@ -75,4 +75,32 @@ describe("guarded learned character sources", () => {
     const rows = await memory.read(profile, { guildId, channelId: "channel", userId: "alice", now: 6000, sourceContext: next }, "mood", "persona");
     expect(rows.map((row) => row.statement)).toEqual(scenario === "verified" ? ["amused"] : []);
   });
+
+  // Production 2026-12-02: a read admitted each candidate, and each of its dependencies, with its own
+  // validation and graph query; hundreds of them took most of a 30-second turn.
+  it("admits a read's candidates in one batch instead of one graph query per memory", async () => {
+    const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-character-batch-"))); cleanups.push(() => connection.close());
+    const repository = new SqliteMemoryRepository(connection.database); const memory = new CharacterMemory(repository);
+    const document = freshDocument(); document.features.chatbot = true; const profile = memoryProvider(document).current();
+    const fixture = guardedFixture(guardedEvent("current", 4000, "hello"), { guildId, channelId: "channel" });
+    fixture.add(guardedEvent("old", 1000, "thanks"));
+    memory.bindProvenanceShadow(fixtureGraph(fixture).record);
+    for (let index = 0; index < 40; index++) {
+      // A context per write, as each turn has its own: full validation caps passes per context.
+      const sourceContext = await GuardedConversationContext.open(fixture.port, { count: 10, budget: 4000, burstIds: [] });
+      expect(await memory.write(profile, "channel", "mood", { kind: "state", audience: "channel", ownerUserId: null, channelId: "channel", isolationChannelId: null,
+        subjectType: "persona", subjectId: "character", topic: "character.mood", slot: `mood-${index}`, statement: `mood ${index}`, status: "active",
+        source: "consolidation", importance: 1, embedding: null, embeddingModel: null, expiresAt: null, now: 5000 + index,
+        sourceMessageId: "current", sourceChannelId: "channel", assertedByUserId: null, structuredValue: { personaHash: "persona" }, sourceContext })).not.toBeNull();
+    }
+    const gate = fixture.port.graph!;
+    const decide = vi.fn((...args: Parameters<typeof gate.decide>) => gate.decide(...args));
+    fixture.port.graph = { decide };
+    const next = await GuardedConversationContext.open(fixture.port, { count: 10, budget: 4000, burstIds: [] });
+    decide.mockClear();
+    const rows = await memory.read(profile, { guildId, channelId: "channel", userId: "alice", now: 6000, sourceContext: next }, "mood", "persona");
+    expect(rows).toHaveLength(40);
+    // One validation and one admission batch, whatever the number of candidates.
+    expect(decide.mock.calls.length).toBeLessThanOrEqual(3);
+  });
 });
