@@ -881,7 +881,20 @@ tests, golangci-lint, govulncheck and the generated-code checks.
   lyrics retries and stale results; the lifecycle timers and 24/7; and the
   boundary rules on both sides.
 
-**Not verified — the live checklist.** None of this has run against real
+**Verified live (2026-12-09, the production server, both bots):** the
+media image builds and runs read-only as uid 10001 with every capability
+dropped; it reaches the internet but not Postgres, and the bots reach it.
+Search, YouTube links, mixes and playlists, Spotify tracks and albums
+(matched to YouTube), SoundCloud tracks and sets, refusals and a wrong token
+(401) all behave; streams are Ogg Opus with the first byte in about 50 ms,
+with seek and filters too. Both bots start with "Native music backend
+ready". Idle memory: media 7 MB against Lavalink's 662 MB. The run found
+three bugs, fixed in the commit after stage 6 (yt-dlp's one-file build
+can't unpack in the noexec container; mixes needed the watch-page URL;
+playlists needed flat listing).
+
+**Still to check live — needs someone in a voice channel.** Items 1 and 7
+below are partly done (above); the rest are open. None of this has run against real
 Discord, YouTube or Spotify yet. Before release, on one bot in a test server:
 
 1. `docker compose build media` succeeds (the Docker daemon was off here),
