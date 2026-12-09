@@ -10,6 +10,7 @@ import { GuardedConversationContext } from "../../src/application/chat/guarded-c
 import { memoryClaimPayload } from "../../src/application/memory/memory-claim-provenance.js";
 import type { RepositoryIngestInput } from "../../src/application/memory/memory.js";
 import type { MemoryConflictClassifier } from "../../src/application/chat/chat-provider.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 
 const cleanup: (() => void)[] = [];
@@ -20,6 +21,7 @@ describe("guarded memory conflict processing", () => {
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-witnesses-"))); cleanup.push(() => connection.close());
     const repository = new SqliteMemoryRepository(connection.database); const engine = new DefaultMemoryEngine(repository, null, null, undefined, null, null, null, () => true);
     const fixture = guardedFixture(guardedEvent("bob-source", 1000, "Alice likes apples", "bob"));
+    fixtureGraph(fixture, { engine });
     fixture.actors.set("bob", { id: "bob", displayName: "bob", roleNames: [] }); fixture.actors.set("carol", { id: "carol", displayName: "carol", roleNames: [] });
     const ingest = async (actor: string, sourceId: string, now: number): ReturnType<DefaultMemoryEngine["ingest"]> => {
       fixture.port.actorId = actor; fixture.port.sourceMessageId = sourceId;
@@ -32,7 +34,9 @@ describe("guarded memory conflict processing", () => {
     fixture.add(guardedEvent("carol-source", 3000, "Alice likes apples", "carol"));
     const second = await ingest("carol", "carol-source", 4000); const active = second.ingested[0]!;
     expect(active.status).toBe("active");
-    expect(active.contextProvenance?.dependencies.map((source) => source.messageId).sort()).toEqual(["bob-source", "carol-source"]);
+    // Carol's message is a direct input; Bob's claim is a graph input, so his message is in its lineage.
+    expect(active.contextProvenance?.dependencies.map((source) => source.messageId)).toEqual(["carol-source"]);
+    expect(active.contextProvenance?.unresolved).toEqual(["graph_ancestry"]);
     fixture.denied.add("bob-source");
     const next = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 4000, burstIds: [] });
     expect(await next.memories([active], false, 5000)).toEqual([]);
@@ -41,6 +45,8 @@ describe("guarded memory conflict processing", () => {
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-classification-"))); cleanup.push(() => connection.close());
     const repository = new SqliteMemoryRepository(connection.database);
     const fixture = guardedFixture(guardedEvent("old", 1000, "I prefer apples"));
+    // The old claim was stored before the graph; the startup import publishes it.
+    const graph = fixtureGraph(fixture, { memories: repository });
     const original = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 4000, burstIds: [] });
     const old: RepositoryIngestInput = { guildId: "guild", audience: "channel", ownerUserId: null, channelId: "channel", isolationChannelId: null,
       kind: "preference", subjectType: "member", subjectId: "alice", topic: "preference", slot: "food.fruit.old", statement: "prefers apples", status: "active", source: "live",
@@ -56,6 +62,7 @@ describe("guarded memory conflict processing", () => {
     });
     const engine = new DefaultMemoryEngine(repository, { modelId: "test", embed: (): Promise<number[]> => Promise.resolve([0.8, 0.6]) }, null, undefined,
       { classifyMemoryConflict }, null, null, () => true);
+    engine.observeArtifacts(async (artifact) => { await graph.record({ ...artifact, at: 5000 }); });
     await engine.ingest(fixtureMemoryIngest({ guildId: "guild", channelId: "channel", channelMode: "shared", assertedByUserId: "alice", sourceMessageId: "current", source: "live", now: 5000,
       context, proposals: [{ action: "upsert", kind: "preference", audience: "guild", ownerUserId: null, channelScoped: true,
         subjectType: "member", subjectId: "alice", topic: "preference", slot: "food.fruit.new", statement: "prefers oranges" }] }));

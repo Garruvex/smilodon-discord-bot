@@ -108,6 +108,17 @@ export interface MemoryRelation {
   createdAt: number;
 }
 
+// A stored relation as the graph names it: its identity payload (null when the row no longer forms a valid
+// relation) and the v1 proof it was written with.
+export interface StoredRelationProof {
+  id: string;
+  guildId: string;
+  channelId: string | null;
+  createdAt: number;
+  payload: string | null;
+  contextProvenance: ContextProvenance | null;
+}
+
 export interface RelationCreateInput {
   channelId?: string | null;
   contextProvenance?: ContextProvenance | null;
@@ -372,6 +383,16 @@ export interface MemoryRepository {
   listByUser(guildId: string, userId: string): Promise<Memory[]>;
   listBySubject(guildId: string, userId: string): Promise<Memory[]>;
   forget(input: ForgetQuery): Promise<number>;
+  // Deletes memories and relations whose proof cites one of these messages, except where the
+  // citation came from a background summary or scan. Returns how many rows went.
+  forgetCitingMessages?(input: { guildId: string; channelId: string; messageIds: readonly string[] }): Promise<number>;
+  // Revocation cleanup for relations whose graph ancestry reaches a revoked message: deletes the
+  // channel's relations whose payload hashes to one of these. Returns relations removed.
+  forgetRelations?(input: { guildId: string; channelId: string; payloadHashes: readonly string[] }): Promise<number>;
+  // Provenance graph backfill: memories and relations that carry a v1 proof, ordered by ID, a page at a time.
+  pageProofMemories?(after: string | null, limit: number): Promise<readonly Memory[]>;
+  pageProofRelations?(after: string | null, limit: number): Promise<readonly StoredRelationProof[]>;
+  findProofRelation?(guildId: string, id: string): Promise<StoredRelationProof | null>;
   // Provenance for one memory, oldest first — every ingest() call records a
   // row here (see RepositoryIngestInput's own sourceMessageId/sourceChannelId/
   // assertedByUserId), but until /memory list needed to render a "view
@@ -634,6 +655,9 @@ export interface MemoryRelationIngestResult {
 
 export interface MemoryEngine {
   recall(input: MemoryRecallInput): Promise<MemoryContext>;
+  // Only the names in the message that match a remembered member alias, with no memory
+  // claims. A participation decision needs these to tell who a message is for.
+  recallAliases(input: MemoryRecallInput): Promise<Pick<MemoryContext, "aliasCandidates" | "aliasSources">>;
   ingest(input: MemoryIngestInput): Promise<MemoryIngestResult>;
   ingestRelations(input: MemoryRelationIngestInput): Promise<MemoryRelationIngestResult>;
   listUserMemories(guildId: string, userId: string, channelId?: string): Promise<readonly Memory[]>;

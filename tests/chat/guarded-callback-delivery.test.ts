@@ -10,6 +10,7 @@ import type { RepositoryIngestInput } from "../../src/application/memory/memory.
 import type { ChatProvider, ChatResponse } from "../../src/application/chat/chat-provider.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import { freshDocument, guildId, memoryProvider } from "../helpers/settings-fixtures.js";
 import { decisionResponse } from "../helpers/conversation-decision-fixtures.js";
@@ -33,6 +34,9 @@ describe("scheduled callback source authorization", () => {
       character: { enabled: true, modules: { callbacks: { enabled: true } } } });
     const fixture = guardedFixture(guardedEvent("current", 4000, "hello"), { guildId, channelId: channelId });
     fixture.add(guardedEvent("event", 1000, "my exam is on 2026-10-20"));
+    // The claim below is stored directly, as before the graph, and the startup import publishes it; the
+    // callback is published as it is planned, as production's runtime does.
+    const graph = fixtureGraph(fixture, { memories: repository });
     let configurationCurrent = true;
     const configuration = await conversationConfiguration(guildId, "alice", await configurationFixture("Authored persona", "persona", () => configurationCurrent, guildId), null);
     const port = guardedToolResourcePort(fixture.port, null, { currentUser: fixture.actors.get("alice")!, channelMode: "shared", channelIsNsfw: false, isOwner: false }, undefined, configuration);
@@ -43,7 +47,7 @@ describe("scheduled callback source authorization", () => {
       importance: 1, embedding: null, embeddingModel: null, expiresAt: null, now: 1000, sourceMessageId: "event", sourceChannelId: channelId,
       assertedByUserId: "alice", sourceQuote: "my exam is on 2026-10-20", sourceTimestampMs: 1000 };
     const memory = await repository.ingest({ ...input, contextProvenance: lease.provenance(memoryClaimPayload(input), "memory_claim") });
-    const callbacks = new CharacterCallbacks(repository);
+    const callbacks = new CharacterCallbacks(repository); callbacks.bindProvenanceShadow(graph.record);
     const planned = await callbacks.plan(memory, 2000, channelId, scenario === "legacy" ? undefined : lease);
     expect(planned).not.toBeNull();
     if (scenario === "configuration_changed") configurationCurrent = false;

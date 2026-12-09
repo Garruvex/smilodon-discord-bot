@@ -9,23 +9,26 @@ import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { explicitSelfAlias } from "../../src/application/memory/memory-alias-provenance.js";
 import { observedSubjectNames } from "../../src/application/memory/observed-subject-names.js";
+import { fixtureGraph, type FixtureGraph } from "../helpers/fixture-graph.js";
+import { memoryAliasProof } from "../../src/application/memory/memory-alias-provenance.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
 async function setup(shared = true, proven = true, label = "OldBob"): Promise<{
-  engine: DefaultMemoryEngine; fixture: ReturnType<typeof guardedFixture>; row: Awaited<ReturnType<DefaultMemoryEngine["ingest"]>>["ingested"][number];
+  engine: DefaultMemoryEngine; fixture: ReturnType<typeof guardedFixture>; row: Awaited<ReturnType<DefaultMemoryEngine["ingest"]>>["ingested"][number]; graph: FixtureGraph;
 }> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-aliases-"))); cleanup.push(() => connection.close());
   const engine = new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => shared);
   const fixture = guardedFixture(guardedEvent("current", 1000, "Call me OldBob. I like apples.", "bob"));
+  const graph = fixtureGraph(fixture, { engine });
   fixture.actors.set("bob", { id: "bob", displayName: "NewBob", roleNames: [] });
   const context = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 4000, burstIds: [] });
   const row = (await engine.ingest(fixtureMemoryIngest({ guildId: "guild", channelId: "channel", channelMode: "shared", assertedByUserId: "bob", sourceMessageId: "current", source: "live", now: 1000,
     ...(proven ? { context } : {}), proposals: [{ action: "upsert", audience: "private", kind: "preference", ownerUserId: "bob", subjectType: "member", subjectId: "bob",
       topic: "preference", slot: "food.fruit", statement: "likes apples", channelScoped: true, observedSubjectNames: [label, "apples", "Unbacked"] }] }))).ingested[0]!;
   fixture.add(guardedEvent("query", 2000, `${label} likes what?`)); fixture.port.sourceMessageId = "query"; fixture.port.actorId = "alice";
-  return { engine, fixture, row };
+  return { engine, fixture, row, graph };
 }
 async function recall(engine: DefaultMemoryEngine, fixture: ReturnType<typeof guardedFixture>, label = "OldBob"): ReturnType<DefaultMemoryEngine["recall"]> {
   fixture.sources.get("query")!.event.content = `${label} likes what?`;
@@ -49,9 +52,9 @@ describe("authorized observed aliases", () => {
     expect((await recall(engine, fixture)).aliasCandidates).toEqual([{ alias: "oldbob", subjectIds: ["bob"] }]);
     expect((await recall(engine, fixture, "NewBob")).aliasCandidates ?? []).toEqual([]);
   });
-  it.each(["edited", "deleted", "denied", "subject_hidden"] as const)("excludes aliases after evidence is %s", async (scenario) => {
+  // An edit is not a revocation: only an observed delete, a forget or an opt-out is.
+  it.each(["deleted", "denied", "subject_hidden"] as const)("excludes aliases after evidence is %s", async (scenario) => {
     const { engine, fixture } = await setup();
-    if (scenario === "edited") fixture.sources.get("current")!.event.content = "I like pears";
     if (scenario === "deleted") fixture.sources.delete("current");
     if (scenario === "denied") fixture.denied.add("current");
     if (scenario === "subject_hidden") fixture.actors.delete("bob");
@@ -73,12 +76,17 @@ describe("authorized observed aliases", () => {
     expect((await recall(engine, fixture)).aliasCandidates).toEqual([{ alias: "oldbob", subjectIds: ["bob"] }]);
   });
   it("preserves collisions and marks a bounded lookup incomplete instead of guessing one person", async () => {
-    const { fixture, row } = await setup();
+    const { fixture, row, graph } = await setup();
     fixture.actors.set("carol", { id: "carol", displayName: "Carol", roleNames: [] });
     fixture.add(guardedEvent("carol-source", 1500, "Call me OldBob", "carol"));
     const context = await GuardedConversationContext.open(fixture.port, { count: 40, budget: 4000, burstIds: [] });
     const other = { ...row, id: "other", subjectId: "carol" };
-    other.structuredValue = { observedSubjectNames: await context.observeAliases(other, ["OldBob"], 2000) };
+    const observed = await context.observeAliases(other, ["OldBob"], 2000);
+    other.structuredValue = { observedSubjectNames: observed };
+    // Stored the way the engine stores an alias: published to the graph as it is written.
+    const proof = memoryAliasProof(observed[0]!.contextProvenance, other, "OldBob");
+    expect(proof).not.toBeNull();
+    expect(await graph.record({ kind: "alias", artifactId: "other/OldBob", proof: proof!, inputs: context.graphInputs(), at: 2000 })).toBe("published");
     const collision = await context.aliases([row, other], "OldBob", 2000);
     expect(collision.rows.map((alias) => alias.subjectId).sort()).toEqual(["bob", "carol"]);
     expect(collision.incomplete).toBe(false);

@@ -12,6 +12,7 @@ import { personaDriftPayload } from "../../src/application/chat/persona-drift-pr
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
 import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import { decisionRequest } from "../helpers/conversation-decision-fixtures.js";
 import { conversationConfiguration } from "../../src/application/context/conversation-configuration.js";
@@ -46,6 +47,10 @@ describe("guarded post-delivery processing", () => {
     const repository = new SqliteMemoryRepository(connection.database);
     const memory = new DefaultMemoryEngine(repository, null, null, undefined, null, null, null, () => scenario !== "sharing_disabled");
     const drift = new PersonaDriftStore(mkdtempSync(join(tmpdir(), "guarded-drift-")));
+    // Production's dual-write: stored claims and drift are published to the graph as they are written.
+    const graph = fixtureGraph(fixture, { memories: repository });
+    memory.observeArtifacts(async (artifact) => { await graph.record({ ...artifact, at: 4000 }); });
+    drift.bindProvenanceShadow(graph.record);
     const extractPersonalMemories = vi.fn<NonNullable<ChatProvider["extractPersonalMemories"]>>((human, assistant) => {
       expect(human).toBe("I like pears"); expect(assistant).toBe("");
       return Promise.resolve([
@@ -78,7 +83,8 @@ describe("guarded post-delivery processing", () => {
     expect(JSON.stringify(recalled)).not.toContain("HIDDEN_THIRD_PARTY");
     expect(recalled.memories.some((row) => row.statement === "likes pears")).toBe(scenario !== "sharing_disabled" && scenario !== "persistence_disabled");
     if (stored) {
-      expect(await context.derived(stored.contextProvenance, personaDriftPayload(stored), "character_state")).toBe(true);
+      expect(await context.derived(stored.contextProvenance, personaDriftPayload(stored), "character_state",
+        { kind: "character_state", graphKind: "drift", artifactId: `persona-drift:${stored.epoch}` })).toBe(true);
       const next = await GuardedConversationContext.open(resourcePort, { count: 0, budget: 0, burstIds: [] });
       await drift.evolveScoped(next, new ConversationModelGateway({ reply: vi.fn(), evolvePersonaDrift: (current): Promise<string> => {
         expect(current).toBe("SOURCE_BACKED_DRIFT"); return Promise.resolve("UPDATED_DRIFT");

@@ -4,8 +4,12 @@
 // configured). Performance parity is explicitly not asserted here (see the
 // Plan 1 backend policy) — only that both backends enforce the same
 // authorization, isolation, and lifecycle semantics.
+import { hashContent } from "../../src/application/assets/content-hash.js";
+import { memoryRelationPayload } from "../../src/application/memory/memory-relation-provenance.js";
+import { memoryClaimPayload } from "../../src/application/memory/memory-claim-provenance.js";
 import { describe, expect, it } from "vitest";
 
+import type { ContextProvenance } from "../../src/application/chat/context-provenance.js";
 import type { MemoryRepository, RelationCreateInput, RepositoryIngestInput } from "../../src/application/memory/memory.js";
 import { canRecall } from "../../src/application/memory/memory.js";
 import { CharacterCallbacks } from "../../src/application/chat/character-callbacks.js";
@@ -48,6 +52,37 @@ export function memoryRepositoryContract(
       expect(await repository.sourcesForgotten!(inputs)).toEqual(await Promise.all(inputs.map((input) => repository.isSourceForgotten(input))));
       expect(await repository.sourcesForgotten!([])).toEqual([]);
       await expect(Promise.resolve().then(() => repository.sourcesForgotten!([base, { ...base, channelId: "private" }]))).rejects.toThrow("one channel");
+    });
+    // A forget cutoff only moves forward: a write that arrives late with an older cutoff must not
+    // make already-forgotten sources eligible again.
+    it("keeps the later forget cutoff when writes for the same key arrive out of order", async () => {
+      const repository = await createRepository();
+      const key = { guildId: "monotonic-forget", subjectId: "alice", topic: "*", slot: "*", scopeKey: "*" };
+      const source = { guildId: key.guildId, subjectId: "alice", topic: "food", slot: "source:a", channelId: "channel", sourceTimestampMs: 1000 };
+      await repository.recordForgetCutoff({ ...key, cutoff: 5000 });
+      await repository.recordForgetCutoff({ ...key, cutoff: 500 });
+      expect(await repository.isSourceForgotten(source)).toBe(true);
+      expect(await repository.isSourceForgotten({ ...source, sourceTimestampMs: 5000 })).toBe(true);
+      expect(await repository.isSourceForgotten({ ...source, sourceTimestampMs: 5001 })).toBe(false);
+      // A duplicate timestamp is a no-op and a later one still advances the cutoff.
+      await repository.recordForgetCutoff({ ...key, cutoff: 5000 });
+      await repository.recordForgetCutoff({ ...key, cutoff: 7000 });
+      expect(await repository.isSourceForgotten({ ...source, sourceTimestampMs: 7000 })).toBe(true);
+      // Concurrent writers converge on the greatest cutoff.
+      const racing = { ...key, subjectId: "bob" };
+      await Promise.all([9000, 300, 8000, 100].map((cutoff) => repository.recordForgetCutoff({ ...racing, cutoff })));
+      expect(await repository.isSourceForgotten({ ...source, subjectId: "bob", sourceTimestampMs: 9000 })).toBe(true);
+      expect(await repository.isSourceForgotten({ ...source, subjectId: "bob", sourceTimestampMs: 9001 })).toBe(false);
+      // Wildcard and narrower rows are independent keys: a low channel-scoped cutoff leaves the wildcard row alone.
+      const scoped = { ...key, subjectId: "carol", slot: "source:a", scopeKey: "channel" };
+      await repository.recordForgetCutoff({ ...key, subjectId: "carol", cutoff: 4000 });
+      await repository.recordForgetCutoff({ ...scoped, cutoff: 6000 });
+      await repository.recordForgetCutoff({ ...scoped, cutoff: 200 });
+      expect(await repository.sourcesForgotten!([
+        { ...source, subjectId: "carol", sourceTimestampMs: 4000 },
+        { ...source, subjectId: "carol", sourceTimestampMs: 6000 },
+        { ...source, subjectId: "carol", slot: "source:b", sourceTimestampMs: 4001 },
+      ])).toEqual([true, true, false]);
     });
     it("conditionally updates metadata and preserves persistent callback quotas across instances", async () => {
       const repository = await createRepository();
@@ -427,6 +462,43 @@ export function memoryRepositoryContract(
       const predicate = canRecall(memory, context, 2_000);
       const candidates = await repository.findRecallCandidates({ ...context, now: 2_000 });
       expect(candidates.memories.some((m) => m.id === memory.id)).toBe(predicate);
+    });
+
+    it("pages memories and relations that carry a v1 proof, by ID, for the graph backfill", async () => {
+      const repository = await createRepository();
+      const proof = (output: string, purpose: "memory_claim" | "relation"): ContextProvenance => ({ version: 1 as const, coverage: "complete" as const, purpose,
+        audience: { guildId: "guild", channelId: "general", userId: null }, outputHash: hashContent(output), unresolved: [],
+        dependencies: [{ guildId: "guild", channelId: "general", messageId: "m1", authorId: "alice", timestampMs: 1_000, representationHash: hashContent("m1") }] });
+      const claim = (slot: string): RepositoryIngestInput => ingestInput({ slot, statement: `likes ${slot}` });
+      const proven = await Promise.all(["a", "b", "c"].map((slot) => repository.ingest({ ...claim(slot), contextProvenance: proof(memoryClaimPayload(claim(slot)), "memory_claim") })));
+      await repository.ingest(ingestInput({ slot: "unproven", statement: "likes d" }));
+      const ids = proven.map((memory) => memory.id).sort();
+      const first = await repository.pageProofMemories!(null, 2);
+      expect(first.map((memory) => memory.id)).toEqual(ids.slice(0, 2));
+      expect((await repository.pageProofMemories!(first[1]!.id, 2)).map((memory) => memory.id)).toEqual(ids.slice(2));
+      const withProof = relationInput({ channelId: "general", toSubjectId: "bob" });
+      const payload = memoryRelationPayload(withProof)!;
+      await repository.createRelations([{ ...withProof, contextProvenance: proof(payload, "relation") }, relationInput({ channelId: "general", toSubjectId: "carol" })]);
+      const [row, ...rest] = await repository.pageProofRelations!(null, 10);
+      expect(rest).toEqual([]);
+      expect(row).toMatchObject({ guildId: "guild", channelId: "general", payload, contextProvenance: proof(payload, "relation") });
+      expect(await repository.findProofRelation!("guild", row!.id)).toEqual(row);
+      expect(await repository.findProofRelation!("other-guild", row!.id)).toBeNull();
+    });
+
+    it("forgetRelations: deletes only the channel's relations whose payload hashes match", async () => {
+      const repository = await createRepository();
+      const owned = relationInput({ channelId: "general", fromSubjectId: "alice", toSubjectId: "bob" });
+      const kept = relationInput({ channelId: "general", fromSubjectId: "alice", toSubjectId: "carol" });
+      const elsewhere = relationInput({ channelId: "other", fromSubjectId: "alice", toSubjectId: "bob" });
+      await repository.createRelations([owned, kept, elsewhere]);
+      const hash = (input: RelationCreateInput): string => hashContent(memoryRelationPayload(input)!);
+      expect(await repository.forgetRelations!({ guildId: "guild", channelId: "general", payloadHashes: [hash(owned), hash(elsewhere)] })).toBe(1);
+      expect(await repository.forgetRelations!({ guildId: "guild", channelId: "general", payloadHashes: [] })).toBe(0);
+      const related = async (channelId: string): Promise<string[]> => (await repository.findRelatedSubjects({ guildId: "guild", channelId, subjectIds: ["alice"], maxHops: 1 }))
+        .map((subject) => subject.subjectId).sort();
+      expect(await related("general")).toEqual(["carol"]);
+      expect(await related("other")).toEqual(["bob"]);
     });
 
     it("findRelatedSubjects: a direct relation is found at hop 1, bidirectionally", async () => {

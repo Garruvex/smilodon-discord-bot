@@ -18,6 +18,7 @@ import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.
 import { SocialOutputSuppressed } from "../../src/application/chat/message-origin-store.js";
 import { buildChatContext, buildChatInstructions } from "../../src/infrastructure/chat/chat-structured-output.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { fixtureGraph, type FixtureGraph } from "../helpers/fixture-graph.js";
 import { freshDocument, guildId, memoryProvider } from "../helpers/settings-fixtures.js";
 import { decisionProposal, decisionResponse } from "../helpers/conversation-decision-fixtures.js";
 import { captureDiagnosticLogger } from "../helpers/diagnostic-logger.js";
@@ -43,7 +44,7 @@ async function setup(now = 5000, originalAuthor = "alice", _unused = false, nati
   reply: ReturnType<typeof vi.fn<(request: ChatRequest) => Promise<ChatResponse>>>;
   engine: DefaultMemoryEngine; runtime: CharacterRuntime; state: SqliteChatStateStore;
   decision: { generateCharacterData: ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<unknown>>> };
-  records: Record<string, unknown>[];
+  records: Record<string, unknown>[]; graph: FixtureGraph;
   profiles: ReturnType<typeof memoryProvider>;
 }> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-turn-")));
@@ -63,6 +64,8 @@ async function setup(now = 5000, originalAuthor = "alice", _unused = false, nati
   const service = new ChatConversationService({ reply, nativeWebSearchSupported, applicationToolsSupported: true, imageGenerationSupported }, state, engine, undefined, enrichment?.examples, enrichment?.lore, customization, null, tools, logger, utility, null, null, null, runtime, () => now);
   cleanups.push(async () => { service.stopScheduling(); await service.drain(); runtime.stop(); connection.close(); });
   const fixture = guardedFixture(guardedEvent("question", 1000, "Explain the carburetor mixture adjustment", originalAuthor), { guildId, channelId });
+  const graph = fixtureGraph(fixture, { memories: repository });
+  runtime.bindProvenanceShadow(graph.record);
   const previous = await GuardedConversationContext.open(fixture.port, { count: 40, budget: 12000, burstIds: [] });
   fixture.sources.set("answer", { event: { ...guardedEvent("answer", 2000, "Which throttle range?", "bot", { replyToMessageId: "question" }), channelId }, origin: "chat", provenance: previous.provenance("Which throttle range?") });
   fixture.add(guardedEvent("current", 4000, "@bot", "alice", { replyToMessageId: "answer" })); fixture.port.sourceMessageId = "current";
@@ -73,7 +76,7 @@ async function setup(now = 5000, originalAuthor = "alice", _unused = false, nati
     message: "UNTRUSTED_SYNTHETIC_INPUT", replyChain: [], channelHistory: [], images: [], includeSources: false,
     webSearchMode: "auto", imageGenerationEnabled: true, toolsEnabled: true, interaction: "direct_mention", botUserId: "bot",
     guardedContextPort: fixture.port, guardedContextPolicy: { count: 40, budget: 12000 }, channelHistoryEnabled: true };
-  return { service, fixture, input, reply, engine, runtime, state, decision, records, profiles };
+  return { service, fixture, input, reply, engine, runtime, state, decision, records, profiles, graph };
 }
 
 describe("guarded turn acceptance", () => {
@@ -255,13 +258,16 @@ describe("guarded turn acceptance", () => {
     expect(JSON.stringify(aliases)).not.toContain("FORGED_ALIAS");
   });
   it.each(["verified", "unproven", "actor_revoked"] as const)("independently authorizes graph context before exposing a recalled chain: %s", async (scenario) => {
-    const { service, input, fixture, engine, reply } = await setup();
+    const { service, input, fixture, engine, reply, graph } = await setup();
     fixture.actors.set("bob", { id: "bob", displayName: "Bob", roleNames: [] });
     const source = await GuardedConversationContext.open(fixture.port, { count: 40, budget: 12000, burstIds: [] });
     await source.participants(["bob"]);
     const relation: MemoryRelation = { id: "edge", guildId, channelId, fromSubjectType: "member", fromSubjectId: "alice", toSubjectType: "member", toSubjectId: "bob",
       predicate: "owes", kind: "consequence", supportingMemoryId: null, isolationChannelId: null, createdAt: 3000 };
     relation.contextProvenance = scenario === "unproven" ? null : source.provenance(memoryRelationPayload(relation)!, "relation");
+    // As the engine publishes a relation it commits; the recall itself is stubbed below.
+    if (relation.contextProvenance) await graph.record({ kind: "relation", artifactId: hashContent(memoryRelationPayload(relation)!), proof: relation.contextProvenance,
+      inputs: source.graphInputs(), at: 3000 });
     if (scenario === "actor_revoked") fixture.actors.delete("bob");
     vi.spyOn(engine, "recall").mockResolvedValue({ memories: [], causalChains: [{ fromSubjectType: "member", fromSubjectId: "alice", toSubjectType: "member", toSubjectId: "bob",
       predicate: "owes", sourceRelation: relation }] });
@@ -669,7 +675,8 @@ describe("guarded turn acceptance", () => {
     expect([...request.replyChain, ...request.channelHistory].map((event) => event.messageId)).toContain("question");
     expect(buildChatContext(request)).toContain("Explain the carburetor");
     expect(buildChatContext(request)).not.toContain("SECRET_DRIFT"); expect(buildChatContext(request)).not.toContain("UNTRUSTED_SYNTHETIC");
-    expect(response.contextProvenance?.coverage).toBe("complete");
+    // The earlier reply "answer" is admitted through the graph; its own sources stay there, not in this proof.
+    expect(response.contextProvenance).toMatchObject({ coverage: "partial", unresolved: ["graph_ancestry"] });
   });
 
   it("keeps bare pings contextual and lets personality produce a playful social reply", async () => {
@@ -748,7 +755,7 @@ describe("guarded turn acceptance", () => {
     expect(external).not.toHaveBeenCalled();
   });
 
-  it("records a complete session that can be revalidated on the next turn", async () => {
+  it("records a session that can be revalidated on the next turn", async () => {
     const { service, fixture, input, state } = await setup();
     await service.run(input, (response) => {
       const text = response.text;
@@ -757,7 +764,7 @@ describe("guarded turn acceptance", () => {
       response.characterDeliveryProof = [{ messageId: "delivered", content: text }]; return Promise.resolve(text);
     });
     const stored = await state.load(guildId, "alice", channelId, 5000);
-    expect(stored.exchanges[0]?.contextProvenance?.coverage).toBe("complete");
+    expect(stored.exchanges[0]?.contextProvenance).toMatchObject({ coverage: "partial", unresolved: ["graph_ancestry"] });
     fixture.add(guardedEvent("next", 5000, "next question")); fixture.port.sourceMessageId = "next";
     const configuration = await conversationConfiguration(guildId, "alice", input.configurationContext, null);
     const next = await GuardedConversationContext.open(guardedToolResourcePort(fixture.port, null, { currentUser: input.currentUser, channelMode: "shared", channelIsNsfw: false, isOwner: false }, undefined, configuration), { count: 40, budget: 12000, burstIds: [] });

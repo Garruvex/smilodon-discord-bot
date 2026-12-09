@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { retrievalProjection, toolRetrievalQuery } from "../../src/application/context/retrieval-query.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import { RelevantExampleExchangeSelector } from "../../src/application/chat/example-exchange-selector.js";
 import { RelevantPersonaLoreSelector } from "../../src/application/chat/persona-lore-selector.js";
@@ -23,9 +24,11 @@ afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 async function fixture(): Promise<{ context: GuardedConversationContext; engine: DefaultMemoryEngine; embed: ReturnType<typeof vi.fn<EmbeddingsClient["embed"]>> }> {
   const source = guardedFixture(guardedEvent("current", 3000, "AUTHORIZED_CURRENT"));
   source.add(guardedEvent("old", 1000, "AUTHORIZED_HISTORY"));
-  const context = await GuardedConversationContext.open(source.port, { count: 40, budget: 12000, burstIds: [] });
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "retrieval-query-"))); cleanups.push(() => connection.close());
   const repository = new SqliteMemoryRepository(connection.database);
+  // The claim below is stored directly, as before the graph; the startup import publishes it.
+  fixtureGraph(source, { memories: repository });
+  const context = await GuardedConversationContext.open(source.port, { count: 40, budget: 12000, burstIds: [] });
   const record: RepositoryIngestInput = { guildId: "guild", audience: "channel", ownerUserId: null, channelId: "channel", isolationChannelId: null,
     subjectType: "member", subjectId: "alice", kind: "preference", topic: "preference", slot: "food.fruit", statement: "likes apples",
     status: "active", source: "live", importance: 1, embedding: [1, 0], embeddingModel: "fixture", expiresAt: null, now: 1000,
@@ -42,6 +45,7 @@ function recall(context: GuardedConversationContext): MemoryRecallInput {
 describe("source-owned retrieval queries", () => {
   it("retains verified session context outside the selected history window", async () => {
     const source = guardedFixture(guardedEvent("prior", 1000, "AUTHORIZED_SESSION_HUMAN"));
+    fixtureGraph(source);
     const original = await GuardedConversationContext.open(source.port, { count: 0, budget: 0, burstIds: [] });
     const proof = original.provenance("AUTHORIZED_SESSION_BOT")!;
     source.sources.set("delivered", { event: guardedEvent("delivered", 2000, "AUTHORIZED_SESSION_BOT", "bot"), origin: "chat", sourceMessageId: "prior", provenance: proof });

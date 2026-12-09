@@ -1,3 +1,5 @@
+import { DeletedMessageMemory } from "../application/memory/deleted-message-memory.js";
+import { DeletedMessageRevocations, type RevocationCleanupStep } from "../application/chat/deleted-message-revocations.js";
 import { GuardedEvaluationContext } from "../application/context/guarded-evaluation-context.js";
 import { guardModelTransport } from "../application/context/guarded-model-transport.js";
 import { guardEmbeddingTransport } from "../application/context/guarded-embedding-transport.js";
@@ -10,6 +12,12 @@ import { diagnosticPipelineStatus } from "../application/diagnostics/chat-diagno
 import { catalogIssues } from "../application/i18n/texts.js";
 import type { Logger } from "pino";
 import type { MessageOriginStore } from "../application/chat/message-origin-store.js";
+import type { MessageRevocationStore } from "../application/chat/message-revocation-store.js";
+import type { ProvenanceGraphStore } from "../application/provenance/provenance-graph.js";
+import { ProvenanceShadowWriter, withProvenanceShadow } from "../application/provenance/provenance-shadow.js";
+import { ProvenanceAdmissionGate } from "../application/provenance/provenance-admission.js";
+import { graphArtifactCleanup } from "../application/provenance/provenance-cleanup.js";
+import { emitChatDiagnostic, safeFailure } from "../application/diagnostics/chat-diagnostics.js";
 import type { ConversationEpisodeStore } from "../application/chat/conversation-episode-store.js";
 import { SocialChatEligibility } from "../infrastructure/discord/behaviors/social-chat-eligibility.js";
 import { ChatTurnSupport } from "../infrastructure/discord/behaviors/chat-turn-support.js";
@@ -148,7 +156,7 @@ import { RelevantPersonaLoreSelector } from "../application/chat/persona-lore-se
 import { PersonaBundleCompiler } from "../application/chat/persona-bundle-compiler.js";
 import { PersonaDriftStore } from "../application/chat/persona-drift-store.js";
 import type { MemoryRepository } from "../application/memory/memory.js";
-import { createGuardedMemoryEngine } from "../application/context/guarded-memory-gateway.js";
+import { createGuardedMemoryEngine, observeMemoryArtifacts } from "../application/context/guarded-memory-gateway.js";
 import type { MemoryEngine } from "../application/memory/memory.js";
 import type { ChannelSummaryCheckpointStore } from "../application/context/channel-summary-checkpoint-store.js";
 import { ChannelSummaryScheduler } from "../application/context/channel-summary-scheduler.js";
@@ -287,6 +295,10 @@ export interface ApplicationDependencies {
   reminderScheduler: ReminderScheduler;
   applicationEmojiCatalog: ApplicationEmojiCatalog;
   memoryEngine: MemoryEngine;
+  // Deletes what was learned from a deleted message, per the guild's setting.
+  deletedMessageMemory?: DeletedMessageMemory;
+  // Durable intake and cleanup for deletes; replaces deletedMessageMemory's direct cleanup when present.
+  deletedMessageRevocations?: DeletedMessageRevocations;
   // Null under the same condition as channelSummaryScheduler above — no
   // chat provider configured. Exposed so Application.stop() can drain its
   // fire-and-forget background writes (dedicated extraction, dropped-
@@ -320,6 +332,8 @@ export interface CommandRegistrationResult {
   // Both null when no chat provider is configured at all.
   chatProvider: ChatProvider | null;
   utilityProvider: ChatProvider | null;
+  // Null unless relevance sampling is configured.
+  relevanceTraceCollector: FileMemoryRelevanceTraceCollector | null;
 }
 
 // Constructs the CommandRegistry with every command (and the
@@ -577,6 +591,7 @@ export function registerCommands(
     embeddingsClient,
     chatProvider,
     utilityProvider,
+    relevanceTraceCollector,
   };
 }
 
@@ -600,7 +615,16 @@ export function createDependencies(
   messageReactionWatchStore: MessageReactionWatchStore,
   messageOriginStore: MessageOriginStore,
   conversationEpisodeStore: ConversationEpisodeStore,
+  messageRevocationStore?: MessageRevocationStore,
+  provenanceGraphStore?: ProvenanceGraphStore,
 ): ApplicationDependencies {
+  // Each stored proof is also written to the provenance graph, which alone admits stored artifacts. A graph
+  // write failure is logged; the artifact it was for is then not admitted.
+  const provenanceWriter = provenanceGraphStore ? new ProvenanceShadowWriter(provenanceGraphStore) : null;
+  const graphLogger = logger.child({ component: "provenance-graph" });
+  const graphFailed = (error: unknown): void =>
+    emitChatDiagnostic(graphLogger, { event: "chat.delivery.bookkeeping_failed", stage: "graph", ...safeFailure(error, "operation_error") });
+  if (provenanceWriter) messageOriginStore = withProvenanceShadow(messageOriginStore, provenanceWriter, graphFailed);
   messageOriginStore = withSessionMessageOrigins(messageOriginStore);
   const {
     campaign,
@@ -619,11 +643,19 @@ export function createDependencies(
     embeddingsClient,
     chatProvider,
     utilityProvider,
+    relevanceTraceCollector,
   } = registerCommands(
     configuration, logger, musicPlayerGateway, guildConfigurationProvider, guildSetupService,
     discordClient, chatStateStore, userCustomizationStore, auditLogService, birthdayStore, boostHistoryStore,
     memoryRepository, channelSummaryCheckpointStore, personalMemoryExtractionQueueStore, reminderStore, roleMenuStore,
   );
+
+  if (provenanceWriter) {
+    observeMemoryArtifacts(memoryEngine, async (artifact) => {
+      await provenanceWriter.recordArtifact({ ...artifact, at: Date.now() });
+    });
+    personaDriftStore.bindProvenanceShadow((artifact) => provenanceWriter.recordArtifact(artifact).catch((error: unknown) => { graphFailed(error); return "refused" as const; }));
+  }
 
   const reminderScheduler = new ReminderScheduler(
     discordClient, reminderStore, logger.child({ component: "reminders" }), guildConfigurationProvider,
@@ -647,10 +679,19 @@ export function createDependencies(
   const channelEditScheduler = new ChannelEditScheduler();
   const isGameChannel = (guildId: string, channelIds: readonly string[]): Promise<boolean> => campaign.isGameChannel(guildId, channelIds);
   const socialEligibility = new SocialChatEligibility(configuration, guildConfigurationProvider, messageOriginStore, isGameChannel);
+  if (messageRevocationStore) socialEligibility.bindRevocations(messageRevocationStore);
+  // Every reader admits stored artifacts through the graph alone.
+  const provenanceGate = provenanceGraphStore ? new ProvenanceAdmissionGate(provenanceGraphStore,
+    ({ reasons, ...counts }) => emitChatDiagnostic(graphLogger, { event: "provenance.admission.decided", reasons: [...reasons], ...counts })) : null;
+  if (provenanceGate) socialEligibility.bindProvenanceGate(provenanceGate);
   socialEligibility.bindGuardedForgetPolicy((message) => memoryRepository.isSourceForgotten({ guildId: message.guildId!,
     subjectId: message.author.id, topic: "*", slot: `source:${message.id}`, channelId: message.channelId, sourceTimestampMs: message.createdTimestamp }),
   memoryRepository.sourcesForgotten ? (messages): Promise<readonly boolean[]> => memoryRepository.sourcesForgotten!(messages.map((message) => ({ guildId: message.guildId!,
-    subjectId: message.author.id, topic: "*", slot: `source:${message.id}`, channelId: message.channelId, sourceTimestampMs: message.createdTimestamp }))) : undefined);
+    subjectId: message.author.id, topic: "*", slot: `source:${message.id}`, channelId: message.channelId, sourceTimestampMs: message.createdTimestamp }))) : undefined,
+  (guildId, channelId, sources): Promise<readonly boolean[]> => {
+    const queries = sources.map((item) => ({ guildId, subjectId: item.authorId, topic: "*", slot: `source:${item.messageId}`, channelId, sourceTimestampMs: item.timestampMs }));
+    return memoryRepository.sourcesForgotten ? memoryRepository.sourcesForgotten(queries) : Promise.all(queries.map((query) => memoryRepository.isSourceForgotten(query)));
+  });
 
   // Prefers the cheaper utility model when configured, same preference as
   // ChatConversationService's own consolidation call. Null when no chat
@@ -717,6 +758,7 @@ export function createDependencies(
   const characterRuntime = chatProvider ? new CharacterRuntime(guildConfigurationProvider, memoryRepository,
     structuredUtility,
     chatProvider, dedicatedDecision ?? structuredUtility, personalMemoryExtractionQueueStore, undefined, logger.child({ component: "character" }), contextualProviders) : null;
+  if (characterRuntime && provenanceWriter) characterRuntime.bindProvenanceShadow((artifact) => provenanceWriter.recordArtifact(artifact).catch((error: unknown) => { graphFailed(error); return "refused" as const; }));
   if (characterRuntime) settingsEngine.bindCharacterRuntime(characterRuntime);
   const simpleRoute = selectSimpleRoute({ native: nativeDecision, dedicated: dedicatedDecision, reply: structuredReply },
     { decisionModel: configuration.decision?.model ?? null, replyModel: configuration.chat?.summaryModels[0] ?? null,
@@ -796,6 +838,7 @@ export function createDependencies(
     channelSummaryScheduler?.bindCharacterConsolidation((context, subjectIds) => characterRuntime.afterMemoryConsolidation(context, subjectIds));
     commandRegistry.register(new CharacterEvalCommand(guildConfigurationProvider, messageOriginStore, evaluationStore, characterRuntime, evaluationRequest));
   }
+  if (messageRevocationStore) for (const command of commandRegistry.getAll()) if (command instanceof MemoryCommand) command.bindRevocations(messageRevocationStore);
   if (chatConversationService) for (const command of commandRegistry.getAll()) {
     if (command instanceof MemoryCommand) command.bindConversationForget((guildId, userId) => {
       return chatConversationService.forgetConversation(guildId, userId);
@@ -903,6 +946,32 @@ export function createDependencies(
     socialEligibility, chatConversationService,
   ));
 
+  const honoursDeletedSources = (guildId: string): boolean => guildConfigurationProvider.find(guildId)?.chat.honourDeletedSources !== false;
+  // What a revoked message's cleanup removes. The session-aware origin store also clears in-memory proofs.
+  const revocationCleanupSteps: RevocationCleanupStep[] = [
+    ...(memoryRepository.forgetCitingMessages ? [{ name: "memories", run: (guildId: string, channelId: string, messageIds: readonly string[]): Promise<number> =>
+      memoryRepository.forgetCitingMessages!({ guildId, channelId, messageIds }) }] : []),
+    { name: "origins", run: (guildId, channelId, messageIds): Promise<number> => withSessionMessageOrigins(messageOriginStore).forgetCitingMessages({ guildId, channelId, messageIds }) },
+    // Deleting the job row stops a worker already holding it; waiting on each member's queue then
+    // makes sure no such worker is still running when this pass completes.
+    { name: "extraction jobs", run: async (guildId, channelId, messageIds): Promise<number> => {
+      const subjects = await personalMemoryExtractionQueueStore.deleteCitingMessages(guildId, channelId, messageIds);
+      for (const subjectId of subjects) await personalMemoryExtractionQueueStore.runForSubject(guildId, subjectId, () => Promise.resolve());
+      return subjects.length;
+    } },
+    { name: "persona drift", run: (guildId, channelId, messageIds): Promise<number> => personaDriftStore.forgetCitingMessages(guildId, channelId, messageIds) },
+    ...(relevanceTraceCollector ? [{ name: "relevance traces", run: (guildId: string, channelId: string, messageIds: readonly string[]): Promise<number> =>
+      relevanceTraceCollector.forgetCitingMessages(guildId, channelId, messageIds) }] : []),
+    // Artifacts whose ancestry only the graph holds: their proofs cite no revoked message to find them by.
+    ...(provenanceGraphStore ? [graphArtifactCleanup({ memories: memoryRepository,
+      forgetDrift: (guildId, channelId, versions) => personaDriftStore.forgetVersions(guildId, channelId, versions) })] : []),
+  ];
+  if (messageRevocationStore) {
+    relevanceTraceCollector?.bindRevocations(messageRevocationStore);
+    channelSummaryScheduler?.bindRevocations(async (guildId, channelId, messageIds) =>
+      (await messageRevocationStore.revoked(messageIds.map((messageId) => ({ guildId, channelId, messageId })))).some(Boolean));
+  }
+
   return {
     campaign,
     commandRegistry,
@@ -923,6 +992,10 @@ export function createDependencies(
     reminderScheduler,
     applicationEmojiCatalog,
     memoryEngine,
+    deletedMessageMemory: new DeletedMessageMemory(memoryRepository, honoursDeletedSources),
+    ...(messageRevocationStore ? { deletedMessageRevocations: new DeletedMessageRevocations({ store: messageRevocationStore, honoured: honoursDeletedSources,
+      steps: revocationCleanupSteps, logger: logger.child({ component: "deleted-messages" }),
+      ...(provenanceGraphStore ? { descendants: (guildId: string, channelId: string, messageIds: readonly string[]) => provenanceGraphStore.currentDescendants(guildId, channelId, messageIds) } : {}) }) } : {}),
     chatConversationService,
     raidService: new RaidService(guildConfigurationProvider, logger.child({ component: "raid-guard" })),
     linkGuardService,

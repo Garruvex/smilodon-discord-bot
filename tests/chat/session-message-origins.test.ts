@@ -1,9 +1,21 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionMessageOriginStore, sessionOriginLimits, withSessionMessageOrigins } from "../../src/application/chat/session-message-origins.js";
 import { GuardedConversationContext, guardedAssetsHash, type GuardedContextSource } from "../../src/application/chat/guarded-conversation-context.js";
-import type { MessageOriginRecord } from "../../src/application/chat/message-origin-store.js";
+import type { MessageOriginRecord, MessageOriginStore } from "../../src/application/chat/message-origin-store.js";
+import type { ProvenanceInput } from "../../src/application/provenance/provenance-graph.js";
 import type { ChatSessionExchange } from "../../src/application/chat/chat-state-store.js";
 import { guardedFixture, guardedEvent } from "../helpers/guarded-context-fixture.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
+
+// A session-only reply is admitted through its graph revision, which expires with the session. The graph
+// reads the clock, so these tests move the clock rather than a store's own.
+function sessionGraph(fixture: ReturnType<typeof guardedFixture>): MessageOriginStore {
+  const { writer } = fixtureGraph(fixture);
+  return { record: () => Promise.reject(new Error("a session-only reply is never stored")), find: () => Promise.resolve(null),
+    recordSessionGraph: async (input, inputs, expiresAt): Promise<void> => { await writer.recordReplyPart(input, inputs, expiresAt); } };
+}
+const sourceInput: readonly ProvenanceInput[] = [{ messageId: "source", origin: "human", direct: true, carriers: [] }];
+afterEach(() => { vi.useRealTimers(); });
 
 async function setup(): Promise<{ fixture: ReturnType<typeof guardedFixture>; record: MessageOriginRecord }> {
   const fixture = guardedFixture(guardedEvent("source", 1000, "SENSITIVE_USER_TEXT")); fixture.port.persist = false; fixture.port.retention = "session";
@@ -36,18 +48,30 @@ describe("ephemeral confirmed message origins", () => {
     expect(await cache.find("guild", "channel", `reply-${sessionOriginLimits.entries}`)).toBeNull();
     expect(backend.invalidateContextSubject).toHaveBeenCalledExactlyOnceWith("guild", "alice"); expect(backend.record).not.toHaveBeenCalled();
   });
+  it("hands a session reply's graph inputs to the backend with the session's expiry, and only those", async () => {
+    const { record } = await setup();
+    const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null), recordSessionGraph: vi.fn().mockResolvedValue(undefined) };
+    const inputs = [{ messageId: "source", origin: "human" as const, direct: true, carriers: [] }];
+    await new SessionMessageOriginStore(backend, () => 2_500).recordSession(record, inputs);
+    expect(backend.recordSessionGraph).toHaveBeenCalledExactlyOnceWith(record, inputs, record.createdAt + sessionOriginLimits.ttlMs);
+    await new SessionMessageOriginStore(backend, () => 2_500).recordSession({ ...record, messageId: "no-inputs" });
+    await expect(new SessionMessageOriginStore(backend, () => 2_500).recordSession({ ...record, sourceMessageId: "unrelated" }, inputs)).rejects.toThrow();
+    expect(backend.recordSessionGraph).toHaveBeenCalledOnce();
+    expect(backend.record).not.toHaveBeenCalled();
+  });
   it("does not accept unproven or mismatched source bindings", async () => {
     const { record } = await setup(); const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null) };
     const cache = new SessionMessageOriginStore(backend, () => 2000);
-    expect(() => cache.recordSession({ ...record, sourceMessageId: "unrelated" })).toThrow();
-    expect(() => cache.recordSession({ ...record, contextProvenance: null })).toThrow();
-    expect(() => cache.recordSession({ ...record, channelId: "other" })).toThrow();
+    await expect(cache.recordSession({ ...record, sourceMessageId: "unrelated" })).rejects.toThrow();
+    await expect(cache.recordSession({ ...record, contextProvenance: null })).rejects.toThrow();
+    await expect(cache.recordSession({ ...record, channelId: "other" })).rejects.toThrow();
     expect(withSessionMessageOrigins(backend)).toBe(withSessionMessageOrigins(backend));
   });
   it.each(["verified", "unbound", "revoked", "expired", "expired_after_read"] as const)("rebuilds only source-bound session-only exchanges from confirmed deliveries: %s", async (scenario) => {
-    const { fixture, record } = await setup(); let now = 2000;
-    const cache = new SessionMessageOriginStore({ record: vi.fn(), find: vi.fn().mockResolvedValue(null) }, () => now);
-    await cache.recordSession(record);
+    vi.useFakeTimers({ toFake: ["Date"], now: 2000 });
+    const { fixture, record } = await setup();
+    const cache = new SessionMessageOriginStore(sessionGraph(fixture), () => Date.now());
+    await cache.recordSession(record, sourceInput);
     fixture.sources.set("reply", { event: guardedEvent("reply", 2000, "reply", "bot"), origin: "chat", provenance: null });
     fixture.add(guardedEvent("next", 3000, "continue")); fixture.port.sourceMessageId = "next";
     const read = fixture.port.read;
@@ -57,13 +81,13 @@ describe("ephemeral confirmed message origins", () => {
       return origin ? { ...source, sourceMessageId: scenario === "unbound" ? "different-trigger" : origin.sourceMessageId, provenance: origin.contextProvenance ?? null } : null;
     };
     if (scenario === "revoked") fixture.denied.add("source");
-    if (scenario === "expired") now += sessionOriginLimits.ttlMs;
+    if (scenario === "expired") vi.setSystemTime(2000 + sessionOriginLimits.ttlMs);
     const context = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 0, burstIds: [] });
     const session: ChatSessionExchange = { user: { content: "SENSITIVE_USER_TEXT", createdAt: 1000, sourceMessageId: "source", channelMemoryMode: "session_only" },
       assistant: { content: "reply", createdAt: 2000, messageIds: ["reply"] }, contextProvenance: null };
     expect(await context.sessions([session])).toHaveLength(scenario === "verified" || scenario === "expired_after_read" ? 1 : 0);
     if (scenario === "verified") { fixture.denied.add("source"); expect(await context.validate()).toBe(false); }
-    if (scenario === "expired_after_read") { now += sessionOriginLimits.ttlMs; expect(await context.validate()).toBe(false); }
+    if (scenario === "expired_after_read") { vi.setSystemTime(2000 + sessionOriginLimits.ttlMs); expect(await context.validate()).toBe(false); }
   });
   it("does not issue ephemeral proof when all context retention is disabled", async () => {
     const { fixture } = await setup(); fixture.port.retention = "none";
@@ -71,10 +95,11 @@ describe("ephemeral confirmed message origins", () => {
     expect(context.provenance("reply")).toBeNull(); expect(context.sessionProvenance("reply")).toBeNull();
   });
   it("retains authorized image references from a reconstructed session even outside selected history", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 2000 });
     const { fixture, record } = await setup();
     const assets = [{ id: "image", contentType: "image/png", size: 10 }];
     record.contextProvenance = { ...record.contextProvenance!, outputAssetsHash: guardedAssetsHash(assets) };
-    const cache = new SessionMessageOriginStore({ record: vi.fn(), find: vi.fn().mockResolvedValue(null) }, () => 2000); await cache.recordSession(record);
+    const cache = new SessionMessageOriginStore(sessionGraph(fixture), () => 2000); await cache.recordSession(record, sourceInput);
     fixture.sources.set("reply", { event: guardedEvent("reply", 2000, "reply", "bot"), assets, origin: "chat", provenance: null });
     const read = fixture.port.read;
     fixture.port.read = async (id, signal): Promise<GuardedContextSource | null> => {

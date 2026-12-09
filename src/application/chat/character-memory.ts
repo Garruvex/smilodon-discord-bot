@@ -7,7 +7,8 @@ import { characterSettings } from "./character-settings.js";
 import type { CharacterModuleId } from "./character-settings.js";
 import type { PersonalMemoryExtractionQueueStore } from "../context/personal-memory-extraction-queue.js";
 import { isGuardedContext, type GuardedConversationContext } from "./guarded-conversation-context.js";
-import { memoryClaimPayload } from "../memory/memory-claim-provenance.js";
+import { memoryClaimPayload, memoryClaimProof } from "../memory/memory-claim-provenance.js";
+import type { ProvenanceArtifactShadow } from "../provenance/provenance-shadow.js";
 import { SocialOutputSuppressed } from "./message-origin-store.js";
 import { isBackgroundContext, type GuardedBackgroundContext } from "../context/guarded-background-context.js";
 
@@ -41,41 +42,75 @@ export class CharacterMemory {
     private readonly coordinator: Pick<PersonalMemoryExtractionQueueStore, "runForSubject"> | null = null,
     private readonly resolveProfile: ((guildId: string) => GuildConfiguration | null) | null = null,
     private readonly canWrite: ((guildId: string, channelId: string, moduleId: CharacterModuleId) => boolean) | null = null) {}
+  private shadow: ProvenanceArtifactShadow | null = null;
+  public bindProvenanceShadow(shadow: ProvenanceArtifactShadow): void { this.shadow = shadow; }
   public async sourceEligible(memory: Memory, profile: GuildConfiguration, query: CharacterCandidateQuery): Promise<boolean> {
+    return (await this.eligible([memory], profile, query)).has(memory.id);
+  }
+  // The IDs of these memories that may be used now. The source context is validated once and every
+  // memory is admitted in one batch; per memory remain only the recall and channel-mode rules.
+  public async eligible(memories: readonly Memory[], profile: GuildConfiguration, query: CharacterCandidateQuery): Promise<ReadonlySet<string>> {
+    const unique = [...new Map(memories.map((memory) => [memory.id, memory])).values()];
+    if (!unique.length) return new Set();
+    let admitted: ReadonlySet<string> | null = null;
     if (query.sourceContext) {
-      await checkSource(query.sourceContext, query.guildId, query.channelId);
-      const admitted = isGuardedContext(query.sourceContext) ? memory.moduleId ? await query.sourceContext.characterMemories([memory], true, query.now) : await query.sourceContext.memories([memory], true, query.now)
-        : await query.sourceContext.classificationClaims([memory], query.now);
-      if (!admitted.length) return false;
+      const context = query.sourceContext;
+      await checkSource(context, query.guildId, query.channelId);
+      const rows = isGuardedContext(context)
+        ? [...await context.admitStoredClaims(unique.filter((memory) => memory.moduleId), true, query.now),
+          ...await context.admitStoredClaims(unique.filter((memory) => !memory.moduleId), false, query.now)]
+        : await context.classificationClaims(unique, query.now);
+      admitted = new Set(rows.map((memory) => memory.id));
     }
-    if (this.resolveProfile) { const current = this.resolveProfile(profile.guildId); if (!current) return false; profile = current; }
-    if (!canRecall(memory, query, query.now)) return false;
-    const sources = await this.repository.findSources(memory.id);
-    for (const source of sources) {
-      if (!source.sourceChannelId) continue;
-      const mode = resolveChannelMemoryMode(profile.chat.channelMemoryModes, source.sourceChannelId);
-      if (!allowsDurableWrites(mode)) return false;
-      if (mode === "isolated" && (query.channelId !== source.sourceChannelId || memory.isolationChannelId !== source.sourceChannelId)) return false;
+    if (this.resolveProfile) { const current = this.resolveProfile(profile.guildId); if (!current) return new Set(); profile = current; }
+    const result = new Set<string>();
+    for (const memory of unique) {
+      if (admitted && !admitted.has(memory.id) || !canRecall(memory, query, query.now)) continue;
+      let allowed = true;
+      for (const source of await this.repository.findSources(memory.id)) {
+        if (!source.sourceChannelId) continue;
+        const mode = resolveChannelMemoryMode(profile.chat.channelMemoryModes, source.sourceChannelId);
+        if (!allowsDurableWrites(mode) || mode === "isolated" && (query.channelId !== source.sourceChannelId || memory.isolationChannelId !== source.sourceChannelId)) { allowed = false; break; }
+      }
+      if (allowed) result.add(memory.id);
     }
-    return true;
+    return result;
   }
   public async read(profile: GuildConfiguration, query: CharacterCandidateQuery, moduleId: CharacterModuleId, personaHash?: string, message = ""): Promise<readonly Memory[]> {
     if (moduleId === "relationships") await this.repository.migrateRelationshipExpiries?.(query.guildId);
     const rows = await this.repository.findModuleCandidates?.({ ...query, moduleId });
     const valid: Memory[] = [];
-    for (const memory of rows?.memories ?? []) {
-      if (!await this.sourceEligible(memory, profile, query)) continue;
+    // Metadata first, which needs no lookups; then every remaining candidate is admitted in one batch,
+    // and every dependency of the admitted ones in another.
+    const parsedRows = (rows?.memories ?? []).flatMap((memory) => {
       const parsed = metadataSchema.safeParse(memory.structuredValue ?? {});
-      if (!parsed.success || (personaHash && parsed.data.personaHash !== personaHash)) continue;
-      if (moduleId === "relationships" && (memory.kind !== "impression" || parsed.data.dependencies.length === 0)) continue;
+      if (!parsed.success || (personaHash && parsed.data.personaHash !== personaHash)) return [];
+      if (moduleId === "relationships" && (memory.kind !== "impression" || parsed.data.dependencies.length === 0)) return [];
+      return [{ memory, parsed: parsed.data }];
+    });
+    const rowsEligible = await this.eligible(parsedRows.map(({ memory }) => memory), profile, query);
+    const candidates: { memory: Memory; parsed: z.infer<typeof metadataSchema>; sources: (Memory | null)[] }[] = [];
+    for (const { memory, parsed } of parsedRows) {
+      if (!rowsEligible.has(memory.id)) continue;
+      const sources: (Memory | null)[] = [];
+      for (const dependency of parsed.dependencies) {
+        const source = await this.repository.findById(query.guildId, dependency.id);
+        const matches = !!source && source.subjectId === dependency.subjectId && !(moduleId === "relationships" && source.subjectId !== memory.subjectId) &&
+          source.updatedAt === dependency.updatedAt && memoryScopeKey(source) === memoryScopeKey(memory);
+        sources.push(matches ? source : null);
+        if (!matches) break;
+      }
+      candidates.push({ memory, parsed, sources });
+    }
+    const dependenciesEligible = await this.eligible(candidates.flatMap(({ sources }) => sources.filter((source): source is Memory => !!source)), profile, query);
+    for (const { memory, parsed: data, sources } of candidates) {
+      const parsed = { data };
       let eligible = true;
       const evidenceTimes: number[] = [];
       let sharedHistory = parsed.data.dependencies.length === 1;
-      for (const dependency of parsed.data.dependencies) {
-        const source = await this.repository.findById(query.guildId, dependency.id);
-        if (!source || source.subjectId !== dependency.subjectId || moduleId === "relationships" && source.subjectId !== memory.subjectId ||
-            source.updatedAt !== dependency.updatedAt || memoryScopeKey(source) !== memoryScopeKey(memory) ||
-            !await this.sourceEligible(source, profile, query)) { eligible = false; break; }
+      for (const [index, dependency] of parsed.data.dependencies.entries()) {
+        const source = sources[index];
+        if (!source || !dependenciesEligible.has(source.id)) { eligible = false; break; }
         const evidence = await this.repository.findSources(source.id);
         const sourceIds = new Set(evidence.map((item) => item.id));
         if (moduleId === "relationships") {
@@ -120,10 +155,11 @@ export class CharacterMemory {
     if (input.subjectType === "member" && (input.kind !== "impression" || !dependencies.length)) throw new Error("Relationship impressions require source-backed dependencies");
     if (input.subjectType === "member" && dependencies.some((source) => source.subjectType !== "member" || source.subjectId !== input.subjectId)) throw new Error("Relationship evidence must describe the same member");
     const query = { guildId: profile.guildId, channelId, userId: input.subjectId, now: input.now, ...(sourceContext ? { sourceContext } : {}) };
+    const dependenciesEligible = await this.eligible(dependencies, profile, query);
     for (const source of dependencies) {
       const current = await this.repository.findById(profile.guildId, source.id);
       if (!current || current.updatedAt !== source.updatedAt || current.status !== "active") return null;
-      if (memoryScopeKey(source) !== memoryScopeKey(input) || !await this.sourceEligible(source, profile, query) ||
+      if (memoryScopeKey(source) !== memoryScopeKey(input) || !dependenciesEligible.has(source.id) ||
           await this.repository.isSourceForgotten({ guildId: profile.guildId, subjectId: source.subjectId,
             topic: input.topic, slot: input.slot, channelId, sourceTimestampMs: source.updatedAt })) return null;
     }
@@ -140,6 +176,14 @@ export class CharacterMemory {
     const claim = { ...record, topic: `character.${moduleId}`, guildId: profile.guildId, moduleId, structuredValue };
     const contextProvenance = sourceContext?.provenance(memoryClaimPayload(claim), "memory_claim") ?? null;
     if (sourceContext && !contextProvenance) throw new SocialOutputSuppressed();
-    return this.repository.ingest({ ...claim, assertedByUserId: null, contextProvenance });
+    const written = await this.repository.ingest({ ...claim, assertedByUserId: null, contextProvenance });
+    // Stored claims are recalled only through the graph, so a sourced character claim is published there
+    // as it is committed. A failed publication leaves the claim unrecalled, never admitted without it.
+    const proof = written && sourceContext ? memoryClaimProof(written.contextProvenance, written, "graph") : null;
+    if (written && proof && sourceContext && this.shadow) {
+      await this.shadow({ kind: "claim", artifactId: written.id, proof, inputs: isGuardedContext(sourceContext) ? sourceContext.graphInputs() : "background",
+        at: written.updatedAt }).catch(() => "refused");
+    }
+    return written;
   }
 }

@@ -14,6 +14,7 @@ import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sql
 import { SqliteChatStateStore } from "../../src/infrastructure/persistence/sqlite-chat-state-store.js";
 import { hashContent } from "../../src/application/assets/content-hash.js";
 import { configurationFixture } from "../helpers/configuration-context-fixture.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import { decisionRequest, decisionResponse } from "../helpers/conversation-decision-fixtures.js";
 import { memoryProvider, freshDocument, guildId } from "../helpers/settings-fixtures.js";
@@ -42,6 +43,8 @@ async function fixture(verified = false): Promise<{
   let captured!: ChatRequest;
   const provider = guardModelTransport({ reply: (request: ChatRequest): Promise<ChatResponse> => { captured = request; return Promise.resolve(decisionResponse()); } });
   const runtime = new CharacterRuntime(profiles, repository, null, provider, null, null, () => 3000); close.push(() => runtime.stop());
+  // Production's dual-write only, without the startup import: an authored edit must publish itself.
+  runtime.bindProvenanceShadow(fixtureGraph(source).record);
   runtime.bindCallbackPersona(() => Promise.resolve(persona));
   source.add(guardedEvent("current", 2000, "hello", "alice")); source.port.sourceMessageId = "current";
   source.port.resource = (key): Promise<string | null> => key.kind === "persona_configuration" ? Promise.resolve(persona.fingerprint) : key.kind === "character_configuration" ? runtime.readCharacterConfiguration(guildId, channelId, key.id) : Promise.resolve(null);
