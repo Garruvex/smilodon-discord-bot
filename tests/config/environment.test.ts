@@ -18,6 +18,15 @@ const validEnvironment: NodeJS.ProcessEnv = {
 };
 
 describe("loadConfiguration", () => {
+  it("keeps Lavalink as the default music backend and only needs its password there", () => {
+    expect(loadConfiguration(validEnvironment).music).toEqual({ backend: "lavalink", ytDlpPath: "yt-dlp", ffmpegPath: "ffmpeg" });
+    const withoutLavalink: NodeJS.ProcessEnv = { ...validEnvironment, LAVALINK_PASSWORD: undefined };
+    expect(() => loadConfiguration(withoutLavalink)).toThrow("LAVALINK_PASSWORD");
+    expect(loadConfiguration({ ...withoutLavalink, MUSIC_BACKEND: "native", YT_DLP_PATH: "/opt/yt-dlp" }).music)
+      .toEqual({ backend: "native", ytDlpPath: "/opt/yt-dlp", ffmpegPath: "ffmpeg" });
+    expect(() => loadConfiguration({ ...validEnvironment, MUSIC_BACKEND: "other" })).toThrow();
+  });
+
   it("defaults the participation contract to legacy and the decision effort to the summary effort", () => {
     const chat = { ...validEnvironment, OPENAI_API_KEY: "secret", CHATBOT_MODEL: "gpt-5-nano", CHATBOT_MODE: "responses" };
     expect(loadConfiguration(chat)).toMatchObject({ participationDecisionContract: "legacy", chat: { decisionReasoningEffort: "low" }, decision: null });

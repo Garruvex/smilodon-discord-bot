@@ -10,6 +10,14 @@ export interface ActivityConfiguration {
   port: number;
 }
 
+export interface MusicBackendConfiguration {
+  // "lavalink" keeps the external Lavalink node; "native" plays in-process
+  // through @discordjs/voice with yt-dlp + ffmpeg.
+  backend: "lavalink" | "native";
+  ytDlpPath: string;
+  ffmpegPath: string;
+}
+
 export interface LavalinkConfiguration {
   host: string;
   port: number;
@@ -115,6 +123,9 @@ export interface ApplicationConfiguration {
     databaseUrl: string | null;
   };
   lavalink: LavalinkConfiguration;
+  // Optional like `activity`: hand-built test configurations omit it, and
+  // absent means the Lavalink backend.
+  music?: MusicBackendConfiguration;
   // The main chatbot persona/reply model (CHATBOT_* env vars). Keyed by
   // provider so each variant only carries the knobs that provider actually
   // reads — reasoningEffort/verbosity are OpenAI Responses-API concepts,

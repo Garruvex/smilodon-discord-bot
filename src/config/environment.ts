@@ -54,11 +54,18 @@ const environmentSchema = z.object({
   DATABASE_URL: z.string().url().optional(),
   LAVALINK_HOST: z.string().min(1).default("127.0.0.1"),
   LAVALINK_PORT: z.coerce.number().int().min(1).max(65_535).default(2333),
-  LAVALINK_PASSWORD: z.string().min(1),
+  // Required only while MUSIC_BACKEND=lavalink (checked in loadConfiguration).
+  LAVALINK_PASSWORD: optionalNonEmptyString,
   LAVALINK_SECURE: z
     .enum(["true", "false"])
     .default("false")
     .transform((value) => value === "true"),
+  // Which music backend plays audio. "lavalink" (default) is the existing
+  // Lavalink node; "native" is the in-process @discordjs/voice + yt-dlp +
+  // ffmpeg proof of concept (docs/music-backend-replacement-plan.md).
+  MUSIC_BACKEND: z.enum(["lavalink", "native"]).default("lavalink"),
+  YT_DLP_PATH: z.string().min(1).default("yt-dlp"),
+  FFMPEG_PATH: z.string().min(1).default("ffmpeg"),
   // One API key per supported vendor, shared by both CHATBOT_* and UTILITY_*
   // below — whichever provider a task selects, its credential is looked up
   // here rather than duplicated per task. Both instance-scoped, like
@@ -220,6 +227,12 @@ export function loadConfiguration(
     if (!parsed.data.DECISION_API_KEY && !parsed.data.OPENAI_API_KEY) throw new Error("Native Decisions requires DECISION_API_KEY or OPENAI_API_KEY");
   }
 
+  if (parsed.data.MUSIC_BACKEND === "lavalink" && !parsed.data.LAVALINK_PASSWORD) {
+    throw new Error(
+      "Invalid application configuration: LAVALINK_PASSWORD is required when MUSIC_BACKEND=lavalink",
+    );
+  }
+
   if (parsed.data.PERSISTENCE_DRIVER === "postgres" && !parsed.data.DATABASE_URL) {
     throw new Error(
       "Invalid application configuration: DATABASE_URL is required when PERSISTENCE_DRIVER=postgres",
@@ -298,8 +311,13 @@ export function loadConfiguration(
     lavalink: {
       host: parsed.data.LAVALINK_HOST,
       port: parsed.data.LAVALINK_PORT,
-      password: parsed.data.LAVALINK_PASSWORD,
+      password: parsed.data.LAVALINK_PASSWORD ?? "",
       secure: parsed.data.LAVALINK_SECURE,
+    },
+    music: {
+      backend: parsed.data.MUSIC_BACKEND,
+      ytDlpPath: parsed.data.YT_DLP_PATH,
+      ffmpegPath: parsed.data.FFMPEG_PATH,
     },
     participationDecisionContract: parsed.data.PARTICIPATION_DECISION_CONTRACT,
     chat: buildChatConfiguration(parsed.data),

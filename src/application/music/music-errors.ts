@@ -75,6 +75,16 @@ export class MusicAutoQueueRerollLimitError extends MusicError {
   }
 }
 
+// A control the selected music backend doesn't implement yet (the native
+// backend proof of concept, see docs/music-backend-replacement-plan.md).
+// English-only on purpose: it only shows while MUSIC_BACKEND=native is
+// being trialled.
+export class MusicBackendUnsupportedError extends MusicError {
+  public constructor(feature: string) {
+    super(`${feature} isn't supported by the native music backend yet.`);
+  }
+}
+
 // The user-facing text for a music failure, in the server's language. A
 // MusicError subclass without its own message here falls back to its
 // English `message`.
