@@ -1,6 +1,7 @@
 package ytdlp
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -66,5 +67,29 @@ func TestClassify(t *testing.T) {
 	}
 	if err := classify("ERROR: [youtube] x: Video unavailable", errors.New("exit 1")); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unavailable: %v", err)
+	}
+}
+
+func TestFirstTryFallsBack(t *testing.T) {
+	c := &Client{ExtraArgs: []string{"--cookies", "c"}, FirstTryArgs: YouTubeFirstTry}
+	var calls [][]string
+	fail := errors.New("no")
+	err := c.withFirstTry(context.Background(), true, func(extra []string) error {
+		calls = append(calls, extra)
+		if len(calls) == 1 {
+			return fail
+		}
+		return nil
+	})
+	if err != nil || len(calls) != 2 || len(calls[0]) != 4 || len(calls[1]) != 2 || calls[1][0] != "--cookies" {
+		t.Fatalf("calls %v, err %v", calls, err)
+	}
+	calls = nil
+	_ = c.withFirstTry(context.Background(), false, func(extra []string) error { calls = append(calls, extra); return nil })
+	if len(calls) != 1 || len(calls[0]) != 2 {
+		t.Fatalf("playlist calls %v", calls)
+	}
+	if c.ExtraArgs[0] != "--cookies" || len(c.ExtraArgs) != 2 {
+		t.Fatalf("ExtraArgs changed: %v", c.ExtraArgs)
 	}
 }

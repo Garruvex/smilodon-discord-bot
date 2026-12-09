@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/api"
+	"github.com/Garruvex/smilodon-discord-bot/media/internal/ranged"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/resolve"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/transcode"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/ytdlp"
@@ -178,6 +180,18 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err, "resolve")
 		return
 	}
+	// The bot plays the first track next, after joining voice: start its
+	// media lookup now so the two overlap. The stream request joins this
+	// lookup (resolve.Service shares and caches it) instead of starting
+	// another.
+	if len(response.Tracks) > 0 && !response.Tracks[0].IsLive {
+		ref := response.Tracks[0].Ref
+		go func() {
+			warm, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.ResolveLimit)
+			defer cancel()
+			_, _ = s.Resolver.Media(warm, ref, false)
+		}()
+	}
 	writeJSON(w, http.StatusOK, response)
 }
 
@@ -282,11 +296,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err, "stream")
 		return
 	}
-	input := transcode.Input{URL: media.StreamURL, Headers: media.Headers, IsLive: media.IsLive}
+	input := streamInput(ctx, media)
 	if file, ok := s.Cache.Lookup(ref); ok {
 		input = transcode.Input{File: file}
 	}
 	err = s.Transcoder.Run(ctx, input, opts, out)
+	err = withReaderErr(err, input)
 	// A media URL can expire or be refused between resolve and play; when
 	// nothing was sent yet, resolve again once and retry.
 	if err != nil && out.written == 0 && ctx.Err() == nil && input.File == "" && !errors.Is(err, transcode.ErrBusy) {
@@ -295,8 +310,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err, "stream")
 			return
 		}
-		input = transcode.Input{URL: media.StreamURL, Headers: media.Headers, IsLive: media.IsLive}
-		err = s.Transcoder.Run(ctx, input, opts, out)
+		input = streamInput(ctx, media)
+		err = withReaderErr(s.Transcoder.Run(ctx, input, opts, out), input)
 	}
 	switch {
 	case err == nil, ctx.Err() != nil:
@@ -311,4 +326,22 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		// reopens it at its position.
 		s.Log.Warn("stream ended with an error", "bot", botOf(r), "ref", ref, "error", err)
 	}
+}
+
+// streamInput is what ffmpeg reads for resolved media: YouTube's media
+// hosts through range requests (an open-ended read is throttled to about
+// playback speed, which delayed the start by seconds), anything else by URL.
+func streamInput(ctx context.Context, media ytdlp.Media) transcode.Input {
+	if !media.IsLive && ranged.Applies(media.StreamURL) {
+		return transcode.Input{Reader: ranged.New(ctx, nil, media.StreamURL, media.Headers)}
+	}
+	return transcode.Input{URL: media.StreamURL, Headers: media.Headers, IsLive: media.IsLive}
+}
+
+// withReaderErr adds why a ranged input stopped to ffmpeg's error.
+func withReaderErr(err error, input transcode.Input) error {
+	if reader, ok := input.Reader.(*ranged.Reader); ok && err != nil && reader.Err() != nil {
+		return fmt.Errorf("%w (input: %v)", err, reader.Err())
+	}
+	return err
 }

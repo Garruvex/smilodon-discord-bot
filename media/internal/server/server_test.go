@@ -164,3 +164,23 @@ func TestStreamRejectsBadParameters(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveWarmsTheFirstTracksMedia(t *testing.T) {
+	s, r, _, _ := setup()
+	if rec := do(s, "POST", "/v1/resolve", `{"query":"song"}`, token); rec.Code != 200 {
+		t.Fatalf("resolve: %d", rec.Code)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		r.mu.Lock()
+		calls := len(r.mediaCalls)
+		r.mu.Unlock()
+		if calls == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("media lookups after resolve: %d, want 1", calls)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

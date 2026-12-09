@@ -774,7 +774,7 @@ measure `docker stats` and per-process RSS during §6 stage 2.
 | `MUSIC_SEARCH_ORDER`, `MUSIC_MATCH_ORDER` | media | `youtube`; `youtube-isrc,youtube,soundcloud` | Compose defaults search to `spotify,youtube`. |
 | `MUSIC_CACHE_DIR`, `MUSIC_CACHE_MAX_MB`, `MUSIC_CACHE_TTL_MINUTES` | media | `/cache/audio`, 512, 120 | Emptied on every start (§4.4). |
 | `MUSIC_PLAYLIST_LIMIT`, `MEDIA_MAX_STREAMS` | media | 100, 20 | |
-| `YT_DLP_PATH`, `FFMPEG_PATH`, `YT_DLP_JS_RUNTIMES` | media | `yt-dlp`, `ffmpeg`, — | The image pins yt-dlp and sets `quickjs`. |
+| `YT_DLP_PATH`, `FFMPEG_PATH`, `YT_DLP_JS_RUNTIMES` | media | `yt-dlp`, `ffmpeg`, — | The image pins yt-dlp and sets `node` (QuickJS was 8 s per lookup). |
 | `YT_DLP_COOKIES_FILE` | media | — | Optional (§4.8). |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | media | — | Needed only with `spotify` in `MUSIC_SOURCES`. |
 
@@ -900,7 +900,7 @@ Discord, YouTube or Spotify yet. Before release, on one bot in a test server:
 1. `docker compose build media` succeeds (the Docker daemon was off here),
    the container starts read-only as uid 10001, `/healthz` is healthy, and it
    can't reach Postgres.
-2. yt-dlp (pinned 2026.12.06) with `quickjs` resolves and downloads a normal
+2. yt-dlp (pinned 2026.12.06) with Node resolves and downloads a normal
    YouTube video; ffmpeg streams Ogg Opus that `@discordjs/voice` plays.
 3. Join, link, search, queue controls, seek, volume and every filter preset
    sound right, and the panel tracks the position.

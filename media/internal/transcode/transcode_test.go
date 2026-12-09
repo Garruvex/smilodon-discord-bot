@@ -55,3 +55,14 @@ func TestUnknownFilter(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 }
+
+func TestArgsReadAPipe(t *testing.T) {
+	args, err := Args(Input{Reader: strings.NewReader("x"), URL: "https://ignored.example/"}, Options{Volume: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-protocol_whitelist pipe ") || !strings.Contains(joined, "-i pipe:0") || strings.Contains(joined, "ignored.example") || strings.Contains(joined, "-reconnect") {
+		t.Errorf("pipe input args: %s", joined)
+	}
+}

@@ -12,12 +12,15 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"time"
 )
 
-// Input is what ffmpeg reads: a local cache file or a resolved media URL.
+// Input is what ffmpeg reads: a local cache file, a resolved media URL, or
+// a Reader (fed to ffmpeg's stdin; see internal/ranged).
 type Input struct {
 	File    string
 	URL     string
+	Reader  io.Reader
 	Headers map[string]string
 	IsLive  bool
 }
@@ -79,9 +82,12 @@ func Args(in Input, opts Options) ([]string, error) {
 		return nil, ErrUnknownFilter
 	}
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
-	if in.File != "" {
+	switch {
+	case in.Reader != nil:
+		args = append(args, "-protocol_whitelist", "pipe")
+	case in.File != "":
 		args = append(args, "-protocol_whitelist", "file")
-	} else {
+	default:
 		args = append(args, "-protocol_whitelist", "https,http,tls,tcp,crypto,hls,data",
 			"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5")
 		if block := headerBlock(in.Headers); block != "" {
@@ -92,7 +98,10 @@ func Args(in Input, opts Options) ([]string, error) {
 		args = append(args, "-ss", fmt.Sprintf("%.3f", float64(opts.StartMs)/1000))
 	}
 	source := in.File
-	if source == "" {
+	switch {
+	case in.Reader != nil:
+		source = "pipe:0"
+	case source == "":
 		source = in.URL
 	}
 	args = append(args, "-i", source, "-vn", "-sn", "-dn")
@@ -144,6 +153,14 @@ func (t *Transcoder) Run(ctx context.Context, in Input, opts Options, w io.Write
 	cmd := exec.CommandContext(ctx, t.Path, args...)
 	cmd.Stdout = w
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: 4096}
+	if in.Reader != nil {
+		if closer, ok := in.Reader.(io.Closer); ok {
+			defer func() { _ = closer.Close() }()
+		}
+		cmd.Stdin = in.Reader
+		// Don't let a stalled network read hold Wait after ffmpeg exits.
+		cmd.WaitDelay = 2 * time.Second
+	}
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

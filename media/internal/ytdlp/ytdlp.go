@@ -52,11 +52,22 @@ type Client struct {
 	Path string
 	// Extra arguments for every call, e.g. --cookies or --js-runtimes.
 	ExtraArgs []string
-	slots     chan struct{}
+	// FirstTryArgs are added to a single item's resolve or download first;
+	// if that call fails it runs again without them.
+	FirstTryArgs []string
+	slots        chan struct{}
 }
 
+// YouTubeFirstTry asks YouTube's VisionOS client only. Its media URLs take
+// range requests at full speed and it needs no JavaScript challenge, so a
+// lookup takes about 1.8 s. With every default client, yt-dlp also solved
+// the TV client's challenge (about 3 s with Node, 10 s with QuickJS) and
+// then preferred the TV client's URLs, which YouTube refused with 403.
+// Whatever it can't play (livestreams, for one) falls back to the defaults.
+var YouTubeFirstTry = []string{"--extractor-args", "youtube:player_client=visionos"}
+
 func NewClient(path string, extraArgs []string, concurrency int) *Client {
-	return &Client{Path: path, ExtraArgs: extraArgs, slots: make(chan struct{}, concurrency)}
+	return &Client{Path: path, ExtraArgs: extraArgs, FirstTryArgs: YouTubeFirstTry, slots: make(chan struct{}, concurrency)}
 }
 
 // ResolveArgs builds the arguments for a metadata dump of target.
@@ -121,7 +132,11 @@ func lastLine(text string) string {
 // playlist's entries without extracting each (each is resolved when it
 // plays; a YouTube mix of 100 full extractions runs past the timeout).
 func (c *Client) Resolve(ctx context.Context, target string, playlistLimit int, flat bool) (Result, error) {
-	out, err := c.run(ctx, ResolveArgs(target, playlistLimit, flat, c.ExtraArgs))
+	var out []byte
+	err := c.withFirstTry(ctx, playlistLimit == 0, func(extra []string) (err error) {
+		out, err = c.run(ctx, ResolveArgs(target, playlistLimit, flat, extra))
+		return err
+	})
 	if err != nil {
 		return Result{}, err
 	}
@@ -159,8 +174,22 @@ func DownloadArgs(target, dest string, maxBytes int64, extra []string) []string 
 
 // Download saves target's audio to dest.
 func (c *Client) Download(ctx context.Context, target, dest string, maxBytes int64) error {
-	_, err := c.run(ctx, DownloadArgs(target, dest, maxBytes, c.ExtraArgs))
-	return err
+	return c.withFirstTry(ctx, true, func(extra []string) error {
+		_, err := c.run(ctx, DownloadArgs(target, dest, maxBytes, extra))
+		return err
+	})
+}
+
+// withFirstTry calls call with ExtraArgs plus FirstTryArgs (when single and
+// there are any), then once more with ExtraArgs alone if that failed.
+func (c *Client) withFirstTry(ctx context.Context, single bool, call func(extra []string) error) error {
+	if single && len(c.FirstTryArgs) > 0 {
+		extra := append(append([]string{}, c.ExtraArgs...), c.FirstTryArgs...)
+		if err := call(extra); err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	return call(c.ExtraArgs)
 }
 
 type rawFormat struct {

@@ -14,11 +14,12 @@ ARG YT_DLP_VERSION=2026.12.06
 ARG YT_DLP_SHA256=47d718f9d9fc6448fd686ff525ae6f1deb82a9fea66b02bd969ea6c831fb037d
 ARG BUILD_SHA=unknown
 LABEL org.opencontainers.image.revision=${BUILD_SHA}
-# ffmpeg includes libopus; quickjs is the JavaScript runtime yt-dlp needs
-# for YouTube's player challenges. yt-dlp is the one-directory build
+# ffmpeg includes libopus. Node is the JavaScript runtime yt-dlp uses for
+# YouTube's player challenges: QuickJS (smaller) took about 8 s of CPU per
+# lookup on the live server, Node about 1 s. yt-dlp is the one-directory build
 # (yt-dlp_musllinux.zip), unpacked here: the one-file build unpacks itself
 # into /tmp on every run, which this read-only, noexec container refuses.
-RUN apk add --no-cache ffmpeg quickjs ca-certificates \
+RUN apk add --no-cache ffmpeg nodejs ca-certificates \
   && wget -qO /tmp/yt-dlp.zip "https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_VERSION}/yt-dlp_musllinux.zip" \
   && echo "${YT_DLP_SHA256}  /tmp/yt-dlp.zip" | sha256sum -c - \
   && mkdir -p /opt/yt-dlp && unzip -q /tmp/yt-dlp.zip -d /opt/yt-dlp && rm /tmp/yt-dlp.zip \
@@ -30,7 +31,7 @@ RUN apk add --no-cache ffmpeg quickjs ca-certificates \
 COPY --from=build /out/media /usr/local/bin/media
 ENV MUSIC_CACHE_DIR=/cache/audio \
   XDG_CACHE_HOME=/cache/yt-dlp \
-  YT_DLP_JS_RUNTIMES=quickjs \
+  YT_DLP_JS_RUNTIMES=node \
   HOME=/cache
 USER 10001:10001
 EXPOSE 8080
