@@ -12,7 +12,7 @@ type fakeMetadata struct{ id, host string }
 func (f fakeMetadata) ID() string                                              { return f.id }
 func (f fakeMetadata) Accepts(u *url.URL) bool                                 { return HostIs(u.Hostname(), f.host) }
 func (f fakeMetadata) Search(context.Context, string, int) ([]SongInfo, error) { return nil, nil }
-func (f fakeMetadata) Lookup(context.Context, *url.URL) ([]SongInfo, string, error) {
+func (f fakeMetadata) Lookup(context.Context, *url.URL, int) ([]SongInfo, string, error) {
 	return nil, "", nil
 }
 

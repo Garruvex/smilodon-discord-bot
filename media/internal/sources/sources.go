@@ -52,6 +52,9 @@ type Searcher interface {
 	SearchPrefix() string
 }
 
+// ErrNotFound is what a MetadataSource returns for a link to nothing.
+var ErrNotFound = errors.New("not found")
+
 // SongInfo is what a metadata-only service knows about a song.
 type SongInfo struct {
 	Title      string
@@ -68,7 +71,7 @@ type MetadataSource interface {
 	Accepts(u *url.URL) bool
 	// Lookup returns the songs behind a link and, for a playlist or album,
 	// its name.
-	Lookup(ctx context.Context, u *url.URL) (songs []SongInfo, collection string, err error)
+	Lookup(ctx context.Context, u *url.URL, limit int) (songs []SongInfo, collection string, err error)
 	// Search finds songs by text (for MUSIC_SEARCH_ORDER).
 	Search(ctx context.Context, text string, limit int) ([]SongInfo, error)
 }

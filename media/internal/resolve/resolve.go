@@ -69,7 +69,7 @@ func toRefusal(err error) error {
 		return err
 	case errors.Is(err, ytdlp.ErrBotCheck):
 		return refuse(api.BotCheck, "The site is asking the music service to prove it isn't a bot. Try again later.")
-	case errors.Is(err, ytdlp.ErrNotFound):
+	case errors.Is(err, ytdlp.ErrNotFound), errors.Is(err, sources.ErrNotFound):
 		return refuse(api.NotFound, "Nothing playable was found.")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
@@ -277,7 +277,7 @@ func (s *Service) Search(ctx context.Context, text string, limit int) ([]api.Tra
 }
 
 func (s *Service) resolveMetadata(ctx context.Context, route sources.Route) (api.ResolveResponse, error) {
-	songs, collection, err := route.Metadata.Lookup(ctx, route.URL)
+	songs, collection, err := route.Metadata.Lookup(ctx, route.URL, s.PlaylistLimit)
 	if err != nil {
 		return api.ResolveResponse{}, toRefusal(err)
 	}

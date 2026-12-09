@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/resolve"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/server"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/sources"
+	"github.com/Garruvex/smilodon-discord-bot/media/internal/spotify"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/transcode"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/ytdlp"
 )
@@ -108,8 +110,16 @@ func run(log *slog.Logger) error {
 	return err
 }
 
-// metadataSources builds the enabled metadata-only services. None ship
-// until the Spotify adapter (stage 3).
-func metadataSources(_ config.Config) ([]sources.MetadataSource, error) {
-	return nil, nil
+// metadataSources builds the metadata-only services MUSIC_SOURCES enables.
+// A source that is enabled but not configured stops startup.
+func metadataSources(cfg config.Config) ([]sources.MetadataSource, error) {
+	var out []sources.MetadataSource
+	if slices.Contains(cfg.Sources.Enabled, "spotify") {
+		client, err := spotify.New(cfg.Spotify.ClientID, cfg.Spotify.ClientSecret, cfg.Spotify.Market)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, client)
+	}
+	return out, nil
 }
