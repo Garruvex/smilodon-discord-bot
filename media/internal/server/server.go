@@ -39,6 +39,7 @@ type Cache interface {
 // Transcoder is what the handlers need from transcode.Transcoder.
 type Transcoder interface {
 	Run(ctx context.Context, in transcode.Input, opts transcode.Options, w io.Writer) error
+	Active() int
 }
 
 // Server holds the handlers' dependencies.
@@ -66,7 +67,9 @@ type botKey struct{}
 // Handler returns the routes.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, api.Health{Status: api.Ok, Streams: s.Transcoder.Active()})
+	})
 	mux.Handle("POST /v1/resolve", s.auth(s.limited(http.HandlerFunc(s.handleResolve))))
 	mux.Handle("POST /v1/search", s.auth(s.limited(http.HandlerFunc(s.handleSearch))))
 	mux.Handle("POST /v1/prefetch", s.auth(http.HandlerFunc(s.handlePrefetch)))

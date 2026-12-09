@@ -78,13 +78,25 @@ paths:
       security: []
       responses:
         "200":
-          description: yt-dlp and ffmpeg are present.
+          description: >-
+            The service is up. streams is how many are playing right now;
+            the yt-dlp updater (scripts/media-yt-dlp-update.sh) restarts the
+            service only when it is 0.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
 components:
   securitySchemes:
     bearer:
       type: http
       scheme: bearer
   schemas:
+    Health:
+      type: object
+      required: [status, streams]
+      properties:
+        status: { type: string, enum: [ok] }
+        streams: { type: integer, minimum: 0 }
     TrackRef:
       type: object
       required: [ref, title, author, durationMs, isLive, artworkUrl, pageUrl, source]

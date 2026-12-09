@@ -698,17 +698,36 @@ stable releases.
   `yt-dlp_musllinux` binary (Alpine) and check its published SHA-256.
   Install `ffmpeg` from Alpine packages, which includes libopus. The bot
   image has neither.
-- **Scheduled update:** a weekly GitHub Actions job (or a Renovate rule on
-  the `ARG`) opens a PR that bumps `YT_DLP_VERSION`, builds the image and
-  runs a smoke test: `yt-dlp -J` against a fixed, long-lived Creative Commons
-  video and one SoundCloud track, plus a 5-second ffmpeg decode. A human
-  merges it.
+- **Daily update, on the server (built):** a PR per release was dropped:
+  yt-dlp releases several times a week, every self-hosted server would have
+  to pull and rebuild each time, and CI can't test against YouTube, which
+  often blocks GitHub's runners. Instead `media/update/yt-dlp-update.sh` runs
+  from cron (05:17 UTC on the live server) and, when a release is newer than
+  the running one and at least 24 h old:
+  1. verifies the release's `SHA2-256SUMS` against yt-dlp's signing key,
+     pinned in `media/update/yt-dlp-signing-key.asc` and checked by
+     fingerprint (`AC0CBBE6…3B5A7581`), and takes the zip's checksum from it;
+  2. builds a candidate image with `YT_DLP_VERSION` and `YT_DLP_SHA256` as
+     build args (the Dockerfile checks the download against the checksum);
+  3. smoke-tests it in a container hardened like the real one: a YouTube
+     resolve through the VisionOS client and through the default clients
+     (Node), a search, and ffmpeg's libopus;
+  4. waits until `/healthz` reports `"streams": 0`, so no song is cut;
+  5. swaps the image in, writes the two pins to `.env` (compose passes them
+     as build args, so later rebuilds keep them), and rolls back to the
+     `:previous` image and old `.env` if the service doesn't come up on the
+     new version.
+  Nothing from the network is used before it is validated, and `.env` is
+  never sourced. Three failed days in a row post to
+  `YT_DLP_UPDATE_WEBHOOK_URL` (a Discord webhook) if it is set. The log is
+  `~/.local/state/fntu-yt-dlp-update/update.log`. `--dry-run` checks the
+  signature chain only; `--no-deploy` builds and tests without deploying.
 - **Go dependencies:** Dependabot (or Renovate) on `media/go.mod`, and
   `govulncheck` in CI fails the build on a known vulnerability in code the
   service actually calls.
-- **Emergency path** for when YouTube breaks mid-week: rebuild the media
-  image with `--build-arg YT_DLP_VERSION=<new>` and restart only the media
-  container. The bots keep running; songs playing at that moment drop for a
+- **Emergency path** for when YouTube breaks: run
+  `media/update/yt-dlp-update.sh --force` (skips the 24 h wait). It
+  restarts only the media container, once nothing is playing. The bots keep running; songs playing at that moment drop for a
   few seconds and resume through the player's retry. There is no self-update
   inside the running container (`yt-dlp -U` is not used), so the image stays
   reproducible.

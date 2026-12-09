@@ -128,6 +128,9 @@ type Transcoder struct {
 	slots chan struct{}
 }
 
+// Active is how many streams are running now.
+func (t *Transcoder) Active() int { return len(t.slots) }
+
 // ErrBusy means the stream limit is reached.
 var ErrBusy = errors.New("transcode: too many streams")
 

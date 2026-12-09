@@ -20,6 +20,11 @@ const (
 	Vibrato   FilterPreset = "vibrato"
 )
 
+// Defines values for HealthStatus.
+const (
+	Ok HealthStatus = "ok"
+)
+
 // Defines values for RefusalCode.
 const (
 	BotCheck            RefusalCode = "bot_check"
@@ -32,6 +37,15 @@ const (
 
 // FilterPreset defines model for FilterPreset.
 type FilterPreset string
+
+// Health defines model for Health.
+type Health struct {
+	Status  HealthStatus `json:"status"`
+	Streams int          `json:"streams"`
+}
+
+// HealthStatus defines model for Health.Status.
+type HealthStatus string
 
 // PrefetchRequest defines model for PrefetchRequest.
 type PrefetchRequest struct {

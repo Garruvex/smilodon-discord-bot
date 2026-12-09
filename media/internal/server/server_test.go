@@ -61,6 +61,8 @@ type fakeTranscoder struct {
 	opts   []transcode.Options
 }
 
+func (f *fakeTranscoder) Active() int { return 2 }
+
 func (f *fakeTranscoder) Run(_ context.Context, in transcode.Input, opts transcode.Options, w io.Writer) error {
 	f.inputs = append(f.inputs, in)
 	f.opts = append(f.opts, opts)
@@ -97,8 +99,8 @@ func TestAuth(t *testing.T) {
 	if rec := do(s, "POST", "/v1/resolve", `{"query":"x"}`, "wrong"); rec.Code != 401 {
 		t.Errorf("wrong token: %d", rec.Code)
 	}
-	if rec := do(s, "GET", "/healthz", "", ""); rec.Code != 200 {
-		t.Errorf("healthz: %d", rec.Code)
+	if rec := do(s, "GET", "/healthz", "", ""); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"status":"ok","streams":2}` {
+		t.Errorf("healthz: %d %s", rec.Code, rec.Body)
 	}
 }
 

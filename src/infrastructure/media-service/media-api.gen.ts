@@ -4,6 +4,12 @@ import { z } from "zod";
 
 export const mediaApiVersion = "1";
 
+export const HealthSchema = z.object({
+  status: z.enum(["ok"]),
+  streams: z.number().int().min(0),
+});
+export type Health = z.infer<typeof HealthSchema>;
+
 export const TrackRefSchema = z.object({
   ref: z.string(),
   title: z.string(),

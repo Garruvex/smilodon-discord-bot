@@ -87,6 +87,10 @@ services:
       dockerfile: Dockerfile
       args:
         BUILD_SHA: ${BUILD_SHA:-unknown}
+        # Set by media/update/yt-dlp-update.sh after a verified update;
+        # empty means the version pinned in media/Dockerfile.
+        YT_DLP_VERSION: ${YT_DLP_VERSION:-}
+        YT_DLP_SHA256: ${YT_DLP_SHA256:-}
     restart: unless-stopped
     networks: [default, music]
     environment:
