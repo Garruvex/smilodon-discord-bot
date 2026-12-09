@@ -99,6 +99,12 @@ maintainability, not for the least effort:
   user-supplied input:** routing and resolving links, yt-dlp, Spotify/KKBOX
   matching, downloading, the prefetch cache and ffmpeg transcoding. It
   returns ready-to-send Opus audio over the internal Docker network.
+- **The media service is written in Go; the bots stay TypeScript.** The
+  media service's job is many small concurrent tasks that need limits,
+  sharing and prompt cancellation: streams, downloads and lookups for both
+  bots. Goroutines, channels and `context` express that directly. It also
+  makes a small image: one static binary next to ffmpeg and yt-dlp, at
+  about 10–20 MB idle.
 
 ### 3.1 Principles
 
@@ -116,13 +122,17 @@ maintainability, not for the least effort:
   doesn't know about queues, servers or who is listening; it answers
   requests like "Opus for track X from 1:23 at 80 % volume with nightcore".
   That's the line that keeps it from becoming Lavalink again.
-- **One contract, shared code.** Both sides live in this repo, are written in
-  TypeScript, and use the same zod schemas for the HTTP API, so they can't
-  drift apart. They ship together from one commit.
-- **Follow the repo's layers.** Pure logic in `src/domain/music`;
-  orchestration, interfaces and features in `src/application/music`; HTTP,
-  voice, processes and web APIs in `src/infrastructure`. Imports only go
-  downward.
+- **One contract, two languages.** The HTTP API is defined once, in
+  `media/api/openapi.yaml`. The Go server types are generated from it with
+  `oapi-codegen`; the bot's TypeScript types and zod validators are
+  generated from it too. CI regenerates both and fails if either is out of
+  date, so the two sides can't drift. Both live in this repo and ship from
+  one commit.
+- **Follow the repo's layers.** On the bot side: pure logic in
+  `src/domain/music`; orchestration, interfaces and features in
+  `src/application/music`; HTTP and voice in `src/infrastructure`. Imports
+  only go downward. The media service is a separate Go module in `media/`,
+  with its packages under `media/internal/`.
 - **One owner per piece of state.** The queue owns order and history, the
   bot's playback session owns the voice connection and position clock, and
   the media service owns its cache. Nothing keeps a second copy.
@@ -147,19 +157,21 @@ BOT CONTAINER (one per bot: Yohta, Pinecone)
         ║ internal "music" network, HTTP + bearer token
         ▼
 
-MEDIA CONTAINER (one, shared by both bots)
-  MediaHttpServer (routes, auth, limits)                infrastructure
-   ├── SourceRegistry ─ PlayableSources (yt-dlp: YouTube, SoundCloud, Bilibili,
-   │                    Mixcloud, Discord files, …)
-   │                  ─ MetadataSources (Spotify, later KKBOX) ─ Matcher
-   ├── TrackCache (tmpfs, TTL, size cap)
-   └── Transcoder (ffmpeg → Ogg Opus; seek, volume, filters)
+MEDIA CONTAINER (one, shared by both bots; Go module media/)
+  internal/server     routes, auth, limits (generated from openapi.yaml)
+   ├── internal/sources   Registry ─ PlayableSources (yt-dlp: YouTube, SoundCloud,
+   │                      Bilibili, Mixcloud, Discord files, …)
+   │                    ─ MetadataSources (Spotify, later KKBOX) ─ internal/match
+   ├── internal/cache     tmpfs, TTL, size cap, prefetch workers
+   ├── internal/transcode ffmpeg → Ogg Opus; seek, volume, filters
+   └── internal/ytdlp     the only package (with transcode) that starts processes
 ```
 
 ### 3.3 The media service API
 
-All endpoints are versioned under `/v1`, take and return JSON validated by
-shared zod schemas (except the audio stream), and need
+All endpoints are versioned under `/v1` and defined in
+`media/api/openapi.yaml`. They take and return JSON validated on both sides
+by code generated from that file (except the audio stream), and need
 `Authorization: Bearer <token>`. Each bot has its own token, so logs say
 which bot asked and one token can be revoked without the other.
 
@@ -210,11 +222,11 @@ interface MediaService {
 ```
 
 The client uses `undici` (already a dependency), with timeouts, the bearer
-token and response validation through the shared schemas. A fake
-implementation backs every bot-side test. For local development without
-Docker there is also a `LocalMediaService` that runs the media modules
-in-process. Startup refuses it when `NODE_ENV=production`, so the isolation
-can't be skipped by accident in a deployment.
+token and response validation through the zod validators generated from
+`openapi.yaml`. A fake implementation backs every bot-side test. For local
+development the media service runs with `go run ./media/cmd/media` (or the
+same compose file), so there is no in-process stand-in that could
+accidentally skip the isolation in a deployment.
 
 **`PlaybackSession`** (interface in application; `VoicePlaybackSession` in
 infrastructure)
@@ -293,64 +305,84 @@ commands, panel and presence. It finds or creates the `GuildPlayer`,
 forwards each call to it or to a feature, and builds `MusicPlayerSnapshot`
 from their state. It holds no state of its own.
 
-### 3.5 Media-side modules
+### 3.5 Media-side modules (Go)
 
-**`SourceRegistry`**, with **`PlayableSource`** and **`MetadataSource`**
+**`internal/sources`**: the registry, with **`PlayableSource`** and
+**`MetadataSource`**
 
-```ts
-interface PlayableSource {
-  readonly id: string;                       // "youtube", "bilibili", "discord"
-  accepts(url: URL): SourceKey | null;       // exact host rules → canonical key
-  resolve(key: SourceKey, signal: AbortSignal): Promise<ResolvedMedia[]>;
-  search?(text: string, limit: number, signal: AbortSignal): Promise<TrackRef[]>;
+```go
+type PlayableSource interface {
+    ID() string                                   // "youtube", "bilibili", "discord"
+    Accepts(u *url.URL) (SourceKey, bool)         // exact host rules → canonical key
+    Resolve(ctx context.Context, key SourceKey) ([]ResolvedMedia, error)
 }
 
-interface MetadataSource {
-  readonly id: string;                       // "spotify", "kkbox"
-  accepts(url: URL): boolean;
-  lookup(url: URL, signal: AbortSignal): Promise<SongInfo[]>;
-  search?(text: string, limit: number, signal: AbortSignal): Promise<SongInfo[]>;
+type Searcher interface {                         // optional, for search and matching
+    Search(ctx context.Context, text string, limit int) ([]TrackRef, error)
+}
+
+type MetadataSource interface {
+    ID() string                                   // "spotify", "kkbox"
+    Accepts(u *url.URL) bool
+    Lookup(ctx context.Context, u *url.URL) ([]SongInfo, error)
 }
 ```
 
 The registry is built at startup from the sources switched on in
-`MUSIC_SOURCES`. Its `route(query)` returns playable, metadata, search or
+`MUSIC_SOURCES`. Its `Route(query)` returns playable, metadata, search or
 refused. A link whose host no enabled source accepts is refused, so the
 allowed-site list is derived from the enabled sources rather than kept as a
 separate list, and turning a source off also stops its links from being
 fetched. Startup fails if `MUSIC_SEARCH_ORDER` or `MUSIC_MATCH_ORDER` names a
 source that isn't enabled or can't search.
 
-Tests: routing and canonical keys for every source, refusal of unknown and
-disabled hosts, config validation.
+Tests: table-driven routing and canonical-key tests for every source,
+refusal of unknown and disabled hosts, config validation. The PoC's
+TypeScript cases (`tests/music/native-music-backend.test.ts`) are the
+starting table.
 
-**`Matcher`** turns a `SongInfo` into a playable ref by walking
+**`internal/match`** turns a `SongInfo` into a playable ref by walking
 `MUSIC_MATCH_ORDER`. Its scoring is a pure function: duration tolerance,
-cleaned title and artist (sharing `cleanArtistName` and the title cleaning
-from `synced-lyrics-client.ts`), and a preference for official audio
-(§4.3). Tests use recorded real search results, including covers, live
-versions, lyric videos and "Topic" uploads.
+cleaned title and artist, and a preference for official audio (§4.3). The
+title and artist cleaning is a Go port of `cleanArtistName` and the title
+cleaning in `synced-lyrics-client.ts`, which the bot keeps for lyrics. Both
+versions run the same cases from shared JSON fixture files
+(`media/testdata/cleaning/*.json`), so they can't quietly diverge. Tests use
+recorded real search results, including covers, live versions, lyric videos
+and "Topic" uploads.
 
-**`TrackCache`** owns the tmpfs directory, the TTL, the size cap, the
-per-bot prefetch sets from `/v1/prefetch` and the wipe on startup (§4.4).
-It is tested against a temporary directory with a fake downloader.
+**`internal/ytdlp`**: the yt-dlp client (a port of the PoC's
+`yt-dlp-resolver.ts`), run with `exec.CommandContext` and an argument list,
+never a shell.
 
-**`Transcoder`** runs ffmpeg with input-side seek, the volume filter and
-the preset filter chains (§4.5), reading from a cached file when there is
-one and from the resolved media URL otherwise. It writes Ogg Opus to the
-HTTP response. When the client disconnects, the ffmpeg process is killed.
-Tests cover its argument building, as the PoC already does.
+**`internal/cache`** owns the tmpfs directory, the TTL, the size cap, the
+per-bot prefetch sets from `/v1/prefetch`, and the wipe on startup and on
+shutdown (§4.4). It is tested against a temporary directory with a fake
+downloader.
 
-**`MediaHttpServer`** handles auth (constant-time token comparison),
-request validation, limits and logging. Its limits:
+**`internal/transcode`** runs ffmpeg with input-side seek, the volume
+filter and the preset filter chains (§4.5), reading from a cached file when
+there is one and from the resolved media URL otherwise. It writes Ogg Opus
+to the HTTP response. Its tests cover argument building, as the PoC's
+tests already do.
 
-- at most 2 concurrent yt-dlp processes;
-- at most 20 concurrent streams;
-- a per-bot request rate;
-- a 30 s resolve timeout;
-- a 200 MB maximum download per item.
+**`internal/server`** handles auth (`crypto/subtle` constant-time token
+comparison), request validation, limits and logging. Tokens, cookies and
+query strings are never logged.
 
-Tokens, cookies and query strings are never logged.
+**Concurrency** is where Go earns its place:
+
+| Need | Go mechanism |
+|---|---|
+| At most 2 yt-dlp processes, shared by both bots | A buffered channel of 2 used as a semaphore |
+| Prefetch downloads without unbounded work | A fixed pool of worker goroutines reading jobs from a channel; one bot queuing a long playlist can't starve the other |
+| Both bots asking for the same song at once | `golang.org/x/sync/singleflight`: the second request waits for the first one's result instead of downloading twice |
+| A bot skips or disconnects mid-stream | The request's `context` is cancelled; `exec.CommandContext` kills that ffmpeg, so no process is left behind |
+| Limits | At most 20 concurrent streams, a per-bot request rate, a 30 s resolve timeout (`context.WithTimeout`), a 200 MB maximum download per item |
+| Restart or deploy | One root `context` cancelled on SIGTERM; every stream and download stops, and partial cache files are removed before exit |
+
+Every package is tested with `go test -race`, so data races between those
+goroutines fail CI.
 
 ### 3.6 Player events (bot side)
 
@@ -366,13 +398,15 @@ Tokens, cookies and query strings are never logged.
 
 ### 3.7 Deployment and lockdown
 
-**Images.** The Dockerfile gets two runtime targets built from the same
-commit:
+**Images.** Two runtime images built from the same commit: the existing
+Dockerfile builds the bot, and `media/Dockerfile` builds the media service.
+The media image can't be fully minimal ("distroless") because ffmpeg and
+yt-dlp need their libraries.
 
 | Target | Contains | Doesn't contain |
 |---|---|---|
 | `bot` | Node, the bot | Python, ffmpeg, yt-dlp |
-| `media` | Node, the media service, pinned `yt-dlp`, `ffmpeg` | The bot, the Discord library, database drivers' credentials |
+| `media` | The Go binary (built in a `golang` stage), pinned `yt-dlp`, `ffmpeg`, on Alpine | Node, the bot, the Discord library, database credentials, and a shell for the service user |
 
 **Networks** (`compose.yaml`):
 
@@ -441,12 +475,12 @@ order could be added later, passed in the `/v1/resolve` request.
 
 | PoC file | Becomes |
 |---|---|
-| `yt-dlp-resolver.ts` | The media side's yt-dlp client, used by the yt-dlp-based `PlayableSource`s. Its host list is replaced by each source's `accepts`. |
-| `ffmpeg-opus-stream.ts` | The core of the media side's `Transcoder`, plus the filter chains. |
-| `native-player-gateway.ts` | Split into `MusicQueue`, `VoicePlaybackSession`, `GuildPlayer` and `NativeMusicGateway`, then deleted. |
+| `yt-dlp-resolver.ts` | Ported to Go as `internal/ytdlp` and the yt-dlp-based `PlayableSource`s. Its host list is replaced by each source's `Accepts`. Then deleted. |
+| `ffmpeg-opus-stream.ts` | Ported to Go as the core of `internal/transcode`, plus the filter chains. Then deleted. |
+| `native-player-gateway.ts` | Split into `MusicQueue`, `VoicePlaybackSession`, `GuildPlayer` and `NativeMusicGateway` (all TypeScript), then deleted. |
 | `MUSIC_BACKEND` | Kept as the rollback switch, removed together with Lavalink. |
-| `YT_DLP_PATH`, `FFMPEG_PATH` | Move to the media container's settings. |
-| PoC unit tests | Kept, moved next to the modules they test. |
+| `YT_DLP_PATH`, `FFMPEG_PATH` | Move to the media service's settings. |
+| PoC unit tests | Their cases become the Go table tests. |
 
 ### 3.11 Dependency rules (enforced by a test)
 
@@ -454,13 +488,16 @@ order could be added later, passed in the `/v1/resolve` request.
 - `src/application/music/**` never imports `@discordjs/voice`,
   `node:child_process`, `lavalink-client` or anything under
   `src/infrastructure`.
-- Bot code never imports media-side modules and vice versa. They share
-  only the API schemas and pure helpers such as `cleanArtistName`.
-- Only the media side spawns processes. Only `VoicePlaybackSession` imports
-  `@discordjs/voice`.
+- Only `VoicePlaybackSession` imports `@discordjs/voice`, and no bot code
+  spawns processes once the PoC is gone.
+- On the Go side, only `internal/ytdlp` and `internal/transcode` import
+  `os/exec`, and nothing outside `media/` imports `media/internal`.
+- The two sides share nothing but `openapi.yaml` and the JSON test
+  fixtures.
 
-An architecture test in `tests/architecture/` checks these rules, in the
-same style as the existing domain-boundary tests.
+An architecture test in `tests/architecture/` checks the TypeScript rules,
+in the same style as the existing domain-boundary tests. A small Go test
+(walking the imports with `go list -deps`) checks the Go rules.
 
 ### 3.12 Slimming the interface once Lavalink is gone
 
@@ -532,7 +569,7 @@ break, so they are added on demand.
 
 ### 4.3 Spotify and other metadata-only services, then a mirror
 
-This is the same model LavaSrc uses, run in the media container. Spotify is in scope
+This is the same model LavaSrc uses, run in the media service. Spotify is in scope
 for the first version. The matcher is written once, behind a small
 `MetadataSource` interface (parse a link → a list of `{title, artists,
 durationMs, isrc?, artworkUrl}`), so other services that only provide song
@@ -558,8 +595,9 @@ The Spotify steps:
    `ytsearch5:"<ISRC>"`, then `ytsearch5:<artist> - <title>`, then
    `scsearch5:<artist> - <title>`. These are LavaSrc's `providers`. A
    candidate is accepted when its duration is within ±5 s (±10 % for long
-   tracks) and the cleaned title and artist match. Reuse
-   `cleanArtistName` and the title cleaning in `synced-lyrics-client.ts`.
+   tracks) and the cleaned title and artist match. The cleaning is the Go
+   port described in §3.5, checked against the same fixtures as the bot's
+   TypeScript version.
    Among acceptable candidates, prefer YouTube Music's official audio
    uploads (the auto-generated "Artist - Topic" channels and label
    channels). They have no music-video intros, and their clean titles also
@@ -653,26 +691,30 @@ YouTube breaks extractors every few weeks. This is the same problem as the
 pinned youtube-source snapshot, but yt-dlp ships fixes within days and has
 stable releases.
 
-- **Pin** the version in the Dockerfile's `media` target:
+- **Pin** the version in `media/Dockerfile`:
   `ARG YT_DLP_VERSION=<YYYY.MM.DD>`, then install that release's
   `yt-dlp_musllinux` binary (Alpine) and check its published SHA-256.
-  Install `ffmpeg` from Alpine packages, which includes libopus. The `bot`
-  target has neither.
+  Install `ffmpeg` from Alpine packages, which includes libopus. The bot
+  image has neither.
 - **Scheduled update:** a weekly GitHub Actions job (or a Renovate rule on
   the `ARG`) opens a PR that bumps `YT_DLP_VERSION`, builds the image and
   runs a smoke test: `yt-dlp -J` against a fixed, long-lived Creative Commons
   video and one SoundCloud track, plus a 5-second ffmpeg decode. A human
   merges it.
-- **Emergency path** for when YouTube breaks mid-week: rebuild the `media`
+- **Go dependencies:** Dependabot (or Renovate) on `media/go.mod`, and
+  `govulncheck` in CI fails the build on a known vulnerability in code the
+  service actually calls.
+- **Emergency path** for when YouTube breaks mid-week: rebuild the media
   image with `--build-arg YT_DLP_VERSION=<new>` and restart only the media
   container. The bots keep running; songs playing at that moment drop for a
   few seconds and resume through the player's retry. There is no self-update
   inside the running container (`yt-dlp -U` is not used), so the image stays
   reproducible.
 - **JavaScript runtime:** recent yt-dlp releases need an external JS runtime
-  to solve YouTube's player challenges. The image already contains Node, so
-  pass `--js-runtimes node` (and install yt-dlp's EJS challenge-solver
-  component if the pinned release needs it). Check this against the pinned
+  to solve YouTube's player challenges. The media image has no Node, so it
+  adds the runtime the pinned release recommends (Deno, a single binary)
+  and passes it with `--js-runtimes`. Install yt-dlp's EJS challenge-solver
+  component too if the release needs it. Check both against the pinned
   release's notes when pinning.
 - **Monitoring:** count resolve failures by extractor and error class, and
   log a warning once there are more than 3 failures in 10 minutes. That is
@@ -707,12 +749,12 @@ with "nothing found".
 
 | | Lavalink today | Target design (estimate) |
 |---|---|---|
-| Idle, per host | ~660 MB (Lavalink JVM) + 2 × 165 MB bots ≈ **990 MB** | Media container ~60–80 MB (Node, no streams) + 2 × ~170–180 MB bots (`@discordjs/voice`, `davey`, queues) ≈ **400–440 MB** |
+| Idle, per host | ~660 MB (Lavalink JVM) + 2 × 165 MB bots ≈ **990 MB** | Media container ~10–20 MB (Go binary, no streams) + 2 × ~170–180 MB bots (`@discordjs/voice`, `davey`, queues) ≈ **350–380 MB** |
 | Per playing server | Inside the JVM (Lavaplayer buffers, Opus encoder) | In the media container: one ffmpeg at ~15–30 MB RSS and ~1–3 % of one core. In the bot: ~1 % for Ogg demux, encryption and UDP. |
 | Per resolve | HTTP call to Lavalink | In the media container: one short-lived yt-dlp process (Python, plus Node for JS challenges) at ~60–120 MB for 1–5 s. With a semaphore of 2, the peak is about 250 MB. |
 | Prefetch cache | n/a | ≤ 512 MB tmpfs in the media container, shared by both bots. tmpfs counts as memory once filled, so size the cap with that in mind. |
 
-Expected net result: about **550–590 MB saved while idle**, and while
+Expected net result: about **610–640 MB saved while idle**, and while
 playing roughly 30 MB per active server plus short yt-dlp spikes, all in
 the media container. Give the media container a memory limit of about
 1 GB (yt-dlp peak plus a full cache plus a handful of streams). To confirm,
@@ -742,8 +784,8 @@ Lavalink gateway is frozen (bug fixes only) for the whole time.
 | Stage | Builds | Tested by | Done when |
 |---|---|---|---|
 | **0. PoC** (done) | The flag, the PoC gateway, the yt-dlp and ffmpeg helpers | Unit tests | Builds and tests pass |
-| **1. Foundations** | `MusicQueue`; the media API schemas; the source interfaces, `SourceRegistry` with its config, canonical refs and `Matcher` scoring (the PoC resolver split into per-site sources); the dependency-rule test | Unit tests only; no Discord, ffmpeg or network | Every queue control, route and ref is covered, config mistakes fail at startup, and the boundary test passes |
-| **2. Media container and playback core** | Media side: `MediaHttpServer`, `TrackCache`, `Transcoder`, the `media` Docker target, the compose networks and hardening. Bot side: `MediaServiceClient`, `VoicePlaybackSession`, `GuildPlayer` and `NativeMusicGateway` replacing the PoC gateway. | Unit tests against fakes; an HTTP contract test that runs the real media server against the real client; a check that the media container can't reach Postgres; then **a live test on one bot** (e.g. Pinecone) in a test server, with the other bot still on Lavalink | The live checklist passes: join, link and search, queue controls, seek, volume, a 2-hour livestream, gapless next track from the cache, restarting the media container mid-song (audio resumes), disconnect/move cleanup, panel rendering, no stutter while the bot is busy chatting, and RSS/CPU measured for both containers |
+| **1. Foundations** | `media/api/openapi.yaml` and both code generators, with the CI check that generated code is current; the Go module skeleton and its CI (`go test -race`, `go vet`, `golangci-lint`, `govulncheck`); `internal/sources` with its config, canonical refs and `internal/match` scoring (the PoC resolver ported into per-site sources); the shared cleaning fixtures; `MusicQueue` in TypeScript; both dependency-rule tests | Unit tests only; no Discord, ffmpeg or network | Every queue control, route and ref is covered, config mistakes fail at startup, the generated code is current, and both boundary tests pass |
+| **2. Media container and playback core** | Media side: `internal/server`, `internal/cache`, `internal/transcode`, `media/Dockerfile`, the compose networks and hardening. Bot side: `MediaServiceClient`, `VoicePlaybackSession`, `GuildPlayer` and `NativeMusicGateway` replacing the PoC gateway. | Unit tests against fakes; an HTTP contract test that runs the real media server against the real client; a check that the media container can't reach Postgres; then **a live test on one bot** (e.g. Pinecone) in a test server, with the other bot still on Lavalink | The live checklist passes: join, link and search, queue controls, seek, volume, a 2-hour livestream, gapless next track from the cache, restarting the media container mid-song (audio resumes), disconnect/move cleanup, panel rendering, no stutter while the bot is busy chatting, and RSS/CPU measured for both containers |
 | **3. Spotify and playlists** | The Spotify `MetadataSource` with the matcher wired in, playlist and album loading with today's 6-item cap, Spotify-first text search | Matcher tests on recorded results, then a live run of about 50 real Spotify links | At least 95 % of the sample plays the right recording; misses fall back cleanly |
 | **4. Features and parity** | `AutoQueueService`, `PlaybackLyricsService` and `VoiceLifecycleService` (moved from the Lavalink gateway with their tests), filter presets, stage channels, livestream re-resolve | The moved unit tests, then a live run of each feature | Everything in the §2 table works on native, and `MusicBackendUnsupportedError` is gone |
 | **5. Both bots on native** | No new code: both bots switch to `MUSIC_BACKEND=native` and share the media container | Two weeks of normal use. Lavalink stays in compose (behind a compose profile) as the rollback. | No rollback needed; yt-dlp bot-check and failure counts are acceptable |
@@ -763,9 +805,12 @@ Lavalink gateway is frozen (bug fixes only) for the whole time.
 - **ffmpeg processes add up** in the media container, one per playing
   server, at about 25 MB each. A few servers is far below any limit, and the
   stream cap (20) bounds it.
-- **The API contract** is one more thing to keep in step. Shared zod
-  schemas, a `/v1` prefix, one repo and one release for both sides, and the
-  contract test in stage 2 keep that small.
+- **Two languages.** The media service adds Go to a TypeScript repo: a second
+  toolchain, a second dependency set to patch, and the title/artist
+  cleaning in two languages. The single OpenAPI file with generated code on
+  both sides, the shared JSON fixtures, `govulncheck`, one repo and one
+  release for both sides, and the contract test in stage 2 keep that
+  contained.
 - **Event-loop stalls** in the bot (chat, D&D, database) can now cause audio
   jitter, because Opus packets are sent from Node. `@discordjs/voice` keeps
   about one second of buffer. Watch for "audio stutters during heavy chat"
