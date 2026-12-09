@@ -480,5 +480,11 @@ export function createDiscordClient(): Client {
     // waiting out that limit is held by the client. The default 15 s timeout gave
     // up on such an edit, so a card stayed stale while the game had moved on.
     rest: { timeout: 60_000 },
+    // Safety net for every send that does not set its own allowedMentions:
+    // model output or user-supplied text containing @everyone, @here or a role
+    // mention must never ping the server. Role mentions in this codebase are
+    // display references (settings, userinfo), not pings. A send that needs
+    // more sets allowedMentions explicitly, which overrides this default.
+    allowedMentions: { parse: ["users"], repliedUser: true },
   });
 }

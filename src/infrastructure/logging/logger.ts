@@ -24,7 +24,12 @@ export function createLogger(configuration: ApplicationConfiguration, destinatio
       buildVersion: diagnosticBuildVersion(),
     },
     redact: {
-      paths: ["token", "apiKey", "authorization", "req.headers.authorization"],
+      // Top-level and one level deep: pino's wildcard matches a single segment.
+      paths: [
+        "token", "apiKey", "authorization", "password", "clientSecret", "accessToken", "access_token", "sessionToken", "session_token", "databaseUrl", "DATABASE_URL",
+        "*.token", "*.apiKey", "*.authorization", "*.password", "*.clientSecret", "*.accessToken", "*.access_token", "*.sessionToken", "*.session_token", "*.databaseUrl", "*.DATABASE_URL",
+        "req.headers.authorization", "headers.authorization", "*.headers.authorization",
+      ],
       censor: "[REDACTED]",
     },
     serializers: {
