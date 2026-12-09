@@ -41,7 +41,14 @@ func fakeSpotify(t *testing.T) (*Client, *atomic.Int32) {
 		fmt.Fprint(w, track)
 	}))
 	mux.HandleFunc("GET /v1/albums/{id}", auth(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"name":"Whenever You Need Somebody","images":[{"url":"https://i.scdn.co/album.jpg"}],"tracks":{"items":[{"id":"aaaaaaaaaaaaaaaaaaaaaa","name":"One","duration_ms":1000,"artists":[{"name":"A"}]},{"id":"","name":"local","is_local":true}]}}`)
+		fmt.Fprint(w, `{"name":"Whenever You Need Somebody","images":[{"url":"https://i.scdn.co/album.jpg"}],"tracks":{"items":[{"id":"aaaaaaaaaaaaaaaaaaaaaa","name":"One","duration_ms":1000,"artists":[{"name":"A"}]},{"id":"","name":"local","is_local":true}],"next":"https://api.spotify.com/v1/albums/x/tracks?offset=2"}}`)
+	}))
+	mux.HandleFunc("GET /v1/albums/{id}/tracks", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") != "2" {
+			w.WriteHeader(400)
+			return
+		}
+		fmt.Fprint(w, `{"items":[{"id":"bbbbbbbbbbbbbbbbbbbbbb","name":"Two","duration_ms":2000,"artists":[{"name":"B"}]}],"next":null}`)
 	}))
 	mux.HandleFunc("GET /v1/playlists/{id}", auth(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"name":"Mix"}`) }))
 	mux.HandleFunc("GET /v1/playlists/{id}/tracks", auth(func(w http.ResponseWriter, r *http.Request) {
@@ -108,8 +115,18 @@ func TestLookupAndSearch(t *testing.T) {
 		t.Errorf("song %+v", s)
 	}
 	songs, name, err = c.Lookup(ctx, mustURL("https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT"), 100)
-	if err != nil || name != "Whenever You Need Somebody" || len(songs) != 1 || songs[0].ArtworkURL != "https://i.scdn.co/album.jpg" {
-		t.Fatalf("album: %+v %q %v", songs, name, err)
+	if err != nil || name != "Whenever You Need Somebody" || len(songs) != 2 || songs[0].ArtworkURL != "https://i.scdn.co/album.jpg" ||
+		songs[0].ID != "aaaaaaaaaaaaaaaaaaaaaa" || songs[1].Title != "Two" || songs[1].ArtworkURL != "https://i.scdn.co/album.jpg" {
+		t.Fatalf("album (paged past the first page): %+v %q %v", songs, name, err)
+	}
+	if songs, _, _ := c.Lookup(ctx, mustURL("https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT"), 1); len(songs) != 1 {
+		t.Errorf("album limit ignored: %d", len(songs))
+	}
+	if song, err := c.Track(ctx, "4cOdK2wGLETKBW3PvgPWqT"); err != nil || song.ID != "4cOdK2wGLETKBW3PvgPWqT" || song.ISRC != "GBARL9300135" {
+		t.Errorf("track by ID: %+v %v", song, err)
+	}
+	if _, err := c.Track(ctx, "../v1/me"); err == nil {
+		t.Error("an invalid ID was looked up")
 	}
 	songs, name, err = c.Lookup(ctx, mustURL("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"), 100)
 	if err != nil || name != "Mix" || len(songs) != 2 || songs[1].Title != "Two" {

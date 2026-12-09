@@ -62,6 +62,7 @@ var ErrNotFound = errors.New("not found")
 
 // SongInfo is what a metadata-only service knows about a song.
 type SongInfo struct {
+	ID         string // the metadata service's own ID, when it has one
 	Title      string
 	Artists    []string
 	DurationMs int64
@@ -79,6 +80,17 @@ type MetadataSource interface {
 	Lookup(ctx context.Context, u *url.URL, limit int) (songs []SongInfo, collection string, err error)
 	// Search finds songs by text (for MUSIC_SEARCH_ORDER).
 	Search(ctx context.Context, text string, limit int) ([]SongInfo, error)
+}
+
+// TrackSource is a MetadataSource whose songs have refs of their own
+// ("spotify:<id>"). A playlist or album from it is returned at once with
+// those refs, and each song is matched to a playable copy only when it is
+// about to play.
+type TrackSource interface {
+	MetadataSource
+	ValidTrackID(id string) bool
+	// Track looks one song up by ID.
+	Track(ctx context.Context, id string) (SongInfo, error)
 }
 
 // Kind is what Route decided.
@@ -259,6 +271,21 @@ func (r *Registry) ParseRef(ref string) (PlayableSource, Target, error) {
 		return nil, Target{}, errors.New("unknown or invalid ref")
 	}
 	return s, Target{Source: name, ID: rest, Playlist: playlist}, nil
+}
+
+// ParseSongRef validates a ref to a song of a TrackSource
+// ("spotify:<id>") and returns that source and the song's ID.
+func (r *Registry) ParseSongRef(ref string) (TrackSource, string, bool) {
+	name, id, ok := strings.Cut(ref, ":")
+	if !ok {
+		return nil, "", false
+	}
+	for _, m := range r.metadata {
+		if t, isTracks := m.(TrackSource); isTracks && m.ID() == name && t.ValidTrackID(id) {
+			return t, id, true
+		}
+	}
+	return nil, "", false
 }
 
 // RefForPage turns a resolved item's page URL back into a ref, through the

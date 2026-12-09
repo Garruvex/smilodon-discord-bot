@@ -91,7 +91,7 @@ type TrackRef struct {
 	IsLive     bool    `json:"isLive"`
 	PageUrl    string  `json:"pageUrl"`
 
-	// Ref Canonical source reference, e.g. "youtube:dQw4w9WgXcQ". Never a user-pasted URL.
+	// Ref Canonical source reference, e.g. "youtube:dQw4w9WgXcQ". Never a user-pasted URL. A song of a Spotify playlist or album is "spotify:<track id>" and is matched to a playable copy when it is first streamed or prefetched; one with no trusted copy is refused then (not_found).
 	Ref    string `json:"ref"`
 	Source string `json:"source"`
 	Title  string `json:"title"`

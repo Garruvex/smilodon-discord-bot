@@ -181,7 +181,7 @@ func (t apiTrack) song(albumArt string) (sources.SongInfo, bool) {
 		return sources.SongInfo{}, false
 	}
 	song := sources.SongInfo{
-		Title: t.Name, DurationMs: t.DurationMs, ISRC: t.ExternalIDs.ISRC,
+		ID: t.ID, Title: t.Name, DurationMs: t.DurationMs, ISRC: t.ExternalIDs.ISRC,
 		ArtworkURL: albumArt, PageURL: "https://open.spotify.com/track/" + t.ID,
 	}
 	for _, a := range t.Artists {
@@ -229,10 +229,26 @@ func (c *Client) Lookup(ctx context.Context, u *url.URL, limit int) ([]sources.S
 			art = album.Images[0].URL
 		}
 		var songs []sources.SongInfo
-		for _, t := range album.Tracks.Items {
-			if song, ok := t.song(art); ok && len(songs) < limit {
-				songs = append(songs, song)
+		items, next := album.Tracks.Items, album.Tracks.Next
+		// The album object carries the first 50 tracks; page through the
+		// rest.
+		for offset := len(items); ; offset += 50 {
+			for _, t := range items {
+				if song, ok := t.song(art); ok && len(songs) < limit {
+					songs = append(songs, song)
+				}
 			}
+			if next == nil || len(items) == 0 || len(songs) >= limit {
+				break
+			}
+			var page struct {
+				Items []apiTrack `json:"items"`
+				Next  *string    `json:"next"`
+			}
+			if err := c.get(ctx, "/v1/albums/"+id+"/tracks", url.Values{"limit": {"50"}, "offset": {fmt.Sprint(offset)}}, &page); err != nil {
+				return nil, "", err
+			}
+			items, next = page.Items, page.Next
 		}
 		return songs, album.Name, nil
 	default:
@@ -272,6 +288,25 @@ func (c *Client) playlist(ctx context.Context, id string, limit int) ([]sources.
 		}
 	}
 	return songs, meta.Name, nil
+}
+
+// ValidTrackID implements sources.TrackSource.
+func (c *Client) ValidTrackID(id string) bool { return idPattern.MatchString(id) }
+
+// Track implements sources.TrackSource.
+func (c *Client) Track(ctx context.Context, id string) (sources.SongInfo, error) {
+	if !idPattern.MatchString(id) {
+		return sources.SongInfo{}, errNotFound
+	}
+	var track apiTrack
+	if err := c.get(ctx, "/v1/tracks/"+id, nil, &track); err != nil {
+		return sources.SongInfo{}, err
+	}
+	song, ok := track.song("")
+	if !ok {
+		return sources.SongInfo{}, errNotFound
+	}
+	return song, nil
 }
 
 // Search implements sources.MetadataSource.

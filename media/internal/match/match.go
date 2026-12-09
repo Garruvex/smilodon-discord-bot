@@ -29,7 +29,23 @@ var (
 	versionMarker = regexp.MustCompile(`(?i)\b(live|remix|acoustic|instrumental|karaoke|cover|sped ?up|slowed|nightcore|8d|reverb|piano version|lofi|lo-fi)\b`)
 	officialAudio = regexp.MustCompile(`(?i)\b(official (audio|lyric video)|provided to youtube|audio)\b`)
 	musicVideo    = regexp.MustCompile(`(?i)\b(official (music )?video|mv)\b`)
+	// Edition suffixes Spotify adds to a title ("Back In The U.S.S.R. -
+	// Remastered 2009") that uploads of the same recording rarely carry.
+	// Live, remix, acoustic and the like are not here: those are different
+	// recordings.
+	editionSuffix = regexp.MustCompile(`(?i)\s+(-\s+|[(\[])((\d{4}\s+)?(digital(ly)?\s+)?remaster(ed)?(\s+(\d{4}|version|edition))*|(\d{4}\s+)?(mono|stereo)(\s+(version|mix))?|(single|album|original)\s+version)[)\]]?$`)
 )
+
+// plainTitle is a song's title without edition suffixes.
+func plainTitle(title string) string {
+	for {
+		trimmed := editionSuffix.ReplaceAllString(title, "")
+		if trimmed == title || strings.TrimSpace(trimmed) == "" {
+			return title
+		}
+		title = trimmed
+	}
+}
 
 func normalize(value string) string {
 	return strings.TrimSpace(nonWord.ReplaceAllString(strings.ToLower(value), " "))
@@ -69,7 +85,7 @@ func Score(song Song, candidate Candidate) int {
 			return -1
 		}
 	}
-	wantTitle := normalize(textclean.CleanTrackTitle(song.Title))
+	wantTitle := normalize(textclean.CleanTrackTitle(plainTitle(song.Title)))
 	gotTitle := normalize(textclean.CleanTrackTitle(candidate.Title))
 	if !containsWords(gotTitle, wantTitle) {
 		return -1
@@ -144,7 +160,7 @@ func Queries(step string, song Song) (source, text string) {
 	if len(song.Artists) > 0 {
 		artist = song.Artists[0]
 	}
-	return source, strings.TrimSpace(artist + " " + song.Title)
+	return source, strings.TrimSpace(artist + " " + plainTitle(song.Title))
 }
 
 // Find returns the ref of the best playable copy, or false when no step

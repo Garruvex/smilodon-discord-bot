@@ -55,6 +55,10 @@ func run(log *slog.Logger) error {
 
 	trackCache, err := cache.New(cache.Config{Dir: cfg.CacheDir, MaxBytes: cfg.CacheMaxBytes, TTL: cfg.CacheTTL, Workers: 2},
 		func(ctx context.Context, ref, dest string) error {
+			ref, err := resolver.PlayableRef(ctx, ref)
+			if err != nil {
+				return err
+			}
 			media, source, err := resolver.MediaAndSource(ctx, ref, false)
 			if err != nil {
 				return err

@@ -47,8 +47,30 @@ type Service struct {
 	group singleflight.Group
 	mu    sync.Mutex
 	media map[string]cachedMedia
-	now   func() time.Time
+	// Songs of a resolved playlist or album, by their "spotify:<id>" ref,
+	// and the playable ref each was matched to.
+	songs   map[string]cachedSong
+	matched map[string]cachedMatch
+	now     func() time.Time
 }
+
+type cachedSong struct {
+	song  sources.SongInfo
+	added time.Time
+}
+
+type cachedMatch struct {
+	ref     string
+	matched time.Time
+}
+
+// songTTL is how long a playlist's song details and matches are kept; a
+// song looked up after that is fetched from the metadata service again.
+// maxSongs bounds the memory one burst of huge playlists can take.
+const (
+	songTTL  = 12 * time.Hour
+	maxSongs = 20_000
+)
 
 type cachedMedia struct {
 	media    ytdlp.Media
@@ -84,8 +106,79 @@ func (s *Service) Media(ctx context.Context, ref string, fresh bool) (ytdlp.Medi
 	return media, err
 }
 
+// PlayableRef returns the playable ref behind ref: ref itself, or for a
+// song of a playlist or album ("spotify:<id>") the copy it is matched to,
+// matching it now if it hasn't been. Concurrent calls share one match.
+func (s *Service) PlayableRef(ctx context.Context, ref string) (string, error) {
+	if _, _, err := s.Registry.ParseRef(ref); err == nil {
+		return ref, nil
+	}
+	tracks, id, ok := s.Registry.ParseSongRef(ref)
+	if !ok {
+		return "", refuse(api.InvalidRef, "That track reference isn't valid.")
+	}
+	s.mu.Lock()
+	found, matched := s.matched[ref]
+	cachedSong, known := s.songs[ref]
+	s.mu.Unlock()
+	if matched && s.clock().Sub(found.matched) < songTTL {
+		return found.ref, nil
+	}
+	value, err, _ := s.group.Do("match:"+ref, func() (any, error) {
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		song := cachedSong.song
+		if !known || s.clock().Sub(cachedSong.added) >= songTTL {
+			var err error
+			if song, err = tracks.Track(shared, id); err != nil {
+				return nil, toRefusal(err)
+			}
+		}
+		matcher := s.matcher()
+		best, ok, err := matcher.Find(shared, song)
+		if !ok {
+			if err != nil && shared.Err() == nil {
+				if refusal := toRefusal(err); errors.As(refusal, new(*Refusal)) {
+					return nil, refusal
+				}
+			}
+			return nil, refuse(api.NotFound, "No playable copy of that song was found.")
+		}
+		s.mu.Lock()
+		if s.matched == nil {
+			s.matched = map[string]cachedMatch{}
+		}
+		s.matched[ref] = cachedMatch{best.Ref, s.clock()}
+		s.pruneSongsLocked()
+		s.mu.Unlock()
+		return best.Ref, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return value.(string), nil
+}
+
+func (s *Service) pruneSongsLocked() {
+	now := s.clock()
+	for ref, song := range s.songs {
+		if now.Sub(song.added) >= songTTL {
+			delete(s.songs, ref)
+		}
+	}
+	for ref, found := range s.matched {
+		if now.Sub(found.matched) >= songTTL {
+			delete(s.matched, ref)
+		}
+	}
+}
+
 // MediaAndSource is Media that also returns the owning source.
 func (s *Service) MediaAndSource(ctx context.Context, ref string, fresh bool) (ytdlp.Media, sources.PlayableSource, error) {
+	ref, err := s.PlayableRef(ctx, ref)
+	if err != nil {
+		return ytdlp.Media{}, nil, err
+	}
 	source, target, err := s.Registry.ParseRef(ref)
 	if err != nil || target.Playlist {
 		return ytdlp.Media{}, nil, refuse(api.InvalidRef, "That track reference isn't valid.")
@@ -285,6 +378,9 @@ func (s *Service) resolveMetadata(ctx context.Context, route sources.Route) (api
 	if len(songs) > s.PlaylistLimit {
 		songs = songs[:s.PlaylistLimit]
 	}
+	if tracks, ok := route.Metadata.(sources.TrackSource); ok && collection != "" {
+		return s.deferredCollection(tracks, songs, collection)
+	}
 	tracks, err := s.matchSongs(ctx, songs)
 	if err != nil {
 		return api.ResolveResponse{}, toRefusal(err)
@@ -299,11 +395,46 @@ func (s *Service) resolveMetadata(ctx context.Context, route sources.Route) (api
 	return response, nil
 }
 
-// matchSongs finds a playable copy of each song, a few at a time, keeping
-// the songs' order and dropping the ones with no trusted match. The title,
-// artist and artwork shown come from the metadata service.
-func (s *Service) matchSongs(ctx context.Context, songs []sources.SongInfo) ([]api.TrackRef, error) {
-	matcher := match.Matcher{Order: s.Registry.MatchOrder(), Search: func(ctx context.Context, source, text string, limit int) ([]match.Candidate, error) {
+// deferredCollection returns a playlist or album at once, each song under
+// its own ref ("spotify:<id>"): matching all of them first took about a
+// second per song and timed long albums out. A song is matched when it is
+// about to play (PlayableRef), and one with no playable copy is skipped
+// then.
+func (s *Service) deferredCollection(source sources.TrackSource, songs []sources.SongInfo, collection string) (api.ResolveResponse, error) {
+	response := api.ResolveResponse{Tracks: []api.TrackRef{}, PlaylistName: &collection}
+	now := s.clock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.songs == nil {
+		s.songs = map[string]cachedSong{}
+	}
+	s.pruneSongsLocked()
+	for _, song := range songs {
+		if !source.ValidTrackID(song.ID) {
+			continue
+		}
+		ref := source.ID() + ":" + song.ID
+		if len(s.songs) < maxSongs {
+			s.songs[ref] = cachedSong{song, now}
+		}
+		var artwork *string
+		if song.ArtworkURL != "" {
+			a := song.ArtworkURL
+			artwork = &a
+		}
+		response.Tracks = append(response.Tracks, api.TrackRef{
+			Ref: ref, Title: song.Title, Author: joinArtists(song.Artists), DurationMs: int(song.DurationMs),
+			ArtworkUrl: artwork, PageUrl: song.PageURL, Source: source.ID(),
+		})
+	}
+	if len(response.Tracks) == 0 {
+		return api.ResolveResponse{}, refuse(api.NotFound, "Nothing playable was found.")
+	}
+	return response, nil
+}
+
+func (s *Service) matcher() match.Matcher {
+	return match.Matcher{Order: s.Registry.MatchOrder(), Search: func(ctx context.Context, source, text string, limit int) ([]match.Candidate, error) {
 		tracks, err := s.searchSource(ctx, source, text, limit)
 		if err != nil {
 			return nil, err
@@ -314,6 +445,13 @@ func (s *Service) matchSongs(ctx context.Context, songs []sources.SongInfo) ([]a
 		}
 		return candidates, nil
 	}}
+}
+
+// matchSongs finds a playable copy of each song, a few at a time, keeping
+// the songs' order and dropping the ones with no trusted match. The title,
+// artist and artwork shown come from the metadata service.
+func (s *Service) matchSongs(ctx context.Context, songs []sources.SongInfo) ([]api.TrackRef, error) {
+	matcher := s.matcher()
 	results := make([]*api.TrackRef, len(songs))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(3)

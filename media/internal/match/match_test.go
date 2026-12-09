@@ -47,6 +47,35 @@ func TestBestHandlesCJKTitles(t *testing.T) {
 	}
 }
 
+func TestEditionSuffixesAreIgnored(t *testing.T) {
+	for title, want := range map[string]string{
+		"Back In The U.S.S.R. - Remastered 2009":       "Back In The U.S.S.R.",
+		"Heroes - 2017 Remaster":                       "Heroes",
+		"Imagine (Remastered 2010)":                    "Imagine",
+		"Paint It, Black - Mono Version":               "Paint It, Black",
+		"Something - Single Version":                   "Something",
+		"Wouldn't It Be Nice - Mono / 1997 Remastered": "Wouldn't It Be Nice - Mono / 1997 Remastered",
+		"Help! - Live":                                 "Help! - Live",
+		"One More Time - Remix":                        "One More Time - Remix",
+		"Remastered":                                   "Remastered",
+	} {
+		if got := plainTitle(title); got != want {
+			t.Errorf("%q: got %q, want %q", title, got, want)
+		}
+	}
+	song := Song{Title: "Back In The U.S.S.R. - Remastered 2009", Artists: []string{"The Beatles"}, DurationMs: 163_000}
+	candidates := []Candidate{
+		{Ref: "youtube:lyric", Title: "The Beatles - Back In The U.S.S.R. (2018 Mix / Lyric Video)", Author: "The Beatles", DurationMs: 165_000},
+		{Ref: "youtube:plain", Title: "Back In The U.S.S.R", Author: "The Beatles", DurationMs: 164_000},
+	}
+	if best, ok := Best(song, candidates); !ok {
+		t.Errorf("no match: %+v", best)
+	}
+	if _, text := Queries("youtube", song); text != "The Beatles Back In The U.S.S.R." {
+		t.Errorf("query %q", text)
+	}
+}
+
 func TestMatcherWalksTheOrder(t *testing.T) {
 	var calls []string
 	m := Matcher{

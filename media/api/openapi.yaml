@@ -103,7 +103,12 @@ components:
       properties:
         ref:
           type: string
-          description: Canonical source reference, e.g. "youtube:dQw4w9WgXcQ". Never a user-pasted URL.
+          description: >-
+            Canonical source reference, e.g. "youtube:dQw4w9WgXcQ". Never a
+            user-pasted URL. A song of a Spotify playlist or album is
+            "spotify:<track id>" and is matched to a playable copy when it
+            is first streamed or prefetched; one with no trusted copy is
+            refused then (not_found).
         title: { type: string }
         author: { type: string }
         durationMs: { type: integer, minimum: 0 }
