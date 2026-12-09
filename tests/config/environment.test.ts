@@ -19,11 +19,12 @@ const validEnvironment: NodeJS.ProcessEnv = {
 
 describe("loadConfiguration", () => {
   it("keeps Lavalink as the default music backend and only needs its password there", () => {
-    expect(loadConfiguration(validEnvironment).music).toEqual({ backend: "lavalink", ytDlpPath: "yt-dlp", ffmpegPath: "ffmpeg" });
+    expect(loadConfiguration(validEnvironment).music).toEqual({ backend: "lavalink", mediaUrl: "http://127.0.0.1:8080", mediaToken: "" });
     const withoutLavalink: NodeJS.ProcessEnv = { ...validEnvironment, LAVALINK_PASSWORD: undefined };
     expect(() => loadConfiguration(withoutLavalink)).toThrow("LAVALINK_PASSWORD");
-    expect(loadConfiguration({ ...withoutLavalink, MUSIC_BACKEND: "native", YT_DLP_PATH: "/opt/yt-dlp" }).music)
-      .toEqual({ backend: "native", ytDlpPath: "/opt/yt-dlp", ffmpegPath: "ffmpeg" });
+    expect(loadConfiguration({ ...withoutLavalink, MUSIC_BACKEND: "native", MUSIC_MEDIA_URL: "http://media:8080", MUSIC_MEDIA_TOKEN: "secret" }).music)
+      .toEqual({ backend: "native", mediaUrl: "http://media:8080", mediaToken: "secret" });
+    expect(() => loadConfiguration({ ...withoutLavalink, MUSIC_BACKEND: "native" })).toThrow(/MUSIC_MEDIA_TOKEN/);
     expect(() => loadConfiguration({ ...validEnvironment, MUSIC_BACKEND: "other" })).toThrow();
   });
 

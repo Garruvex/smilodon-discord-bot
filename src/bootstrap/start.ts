@@ -5,7 +5,8 @@ import { createLogger } from "../infrastructure/logging/logger.js";
 import { attachDiagnosticStore, currentDiagnosticTraceSequence } from "../application/diagnostics/chat-diagnostics.js";
 import { FileChatTraceStore } from "../infrastructure/persistence/file-chat-trace-store.js";
 import { LavalinkPlayerGateway } from "../infrastructure/lavalink/lavalink-player-gateway.js";
-import { NativePlayerGateway } from "../infrastructure/native-music/native-player-gateway.js";
+import { MediaServiceClient } from "../infrastructure/media-service/media-service-client.js";
+import { NativeMusicGateway } from "../infrastructure/native-music/native-music-gateway.js";
 import type { MusicPlayerGateway } from "../application/music/music-player-gateway.js";
 import { MusicEventBus } from "../application/music/music-event-bus.js";
 import { ControlChannelService } from "../application/control-panel/control-channel-service.js";
@@ -37,12 +38,15 @@ const persistence = await createPersistenceServices(configuration);
 const guildConfigurationProvider = persistence.guildConfigurationProvider;
 const discordClient = createDiscordClient();
 const musicEventBus = new MusicEventBus();
-// MUSIC_BACKEND=native swaps Lavalink for the in-process proof of concept
+// MUSIC_BACKEND=native plays through the shared media service
 // (docs/music-backend-replacement-plan.md); lavalink stays the default.
 const musicPlayerGateway: MusicPlayerGateway = configuration.music?.backend === "native"
-  ? new NativePlayerGateway(
+  ? new NativeMusicGateway(
     discordClient,
-    configuration.music,
+    new MediaServiceClient(
+      { baseUrl: configuration.music.mediaUrl, token: configuration.music.mediaToken },
+      logger.child({ component: "media-service" }),
+    ),
     logger.child({ component: "native-music" }),
     musicEventBus,
     guildConfigurationProvider,

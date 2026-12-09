@@ -61,11 +61,12 @@ const environmentSchema = z.object({
     .default("false")
     .transform((value) => value === "true"),
   // Which music backend plays audio. "lavalink" (default) is the existing
-  // Lavalink node; "native" is the in-process @discordjs/voice + yt-dlp +
-  // ffmpeg proof of concept (docs/music-backend-replacement-plan.md).
+  // Lavalink node; "native" plays through @discordjs/voice with audio from
+  // the shared media service (docs/music-backend-replacement-plan.md).
   MUSIC_BACKEND: z.enum(["lavalink", "native"]).default("lavalink"),
-  YT_DLP_PATH: z.string().min(1).default("yt-dlp"),
-  FFMPEG_PATH: z.string().min(1).default("ffmpeg"),
+  MUSIC_MEDIA_URL: z.string().url().default("http://127.0.0.1:8080"),
+  // This bot's token for the media service; required for MUSIC_BACKEND=native.
+  MUSIC_MEDIA_TOKEN: optionalNonEmptyString,
   // One API key per supported vendor, shared by both CHATBOT_* and UTILITY_*
   // below — whichever provider a task selects, its credential is looked up
   // here rather than duplicated per task. Both instance-scoped, like
@@ -232,6 +233,11 @@ export function loadConfiguration(
       "Invalid application configuration: LAVALINK_PASSWORD is required when MUSIC_BACKEND=lavalink",
     );
   }
+  if (parsed.data.MUSIC_BACKEND === "native" && !parsed.data.MUSIC_MEDIA_TOKEN) {
+    throw new Error(
+      "Invalid application configuration: MUSIC_MEDIA_TOKEN is required when MUSIC_BACKEND=native",
+    );
+  }
 
   if (parsed.data.PERSISTENCE_DRIVER === "postgres" && !parsed.data.DATABASE_URL) {
     throw new Error(
@@ -316,8 +322,8 @@ export function loadConfiguration(
     },
     music: {
       backend: parsed.data.MUSIC_BACKEND,
-      ytDlpPath: parsed.data.YT_DLP_PATH,
-      ffmpegPath: parsed.data.FFMPEG_PATH,
+      mediaUrl: parsed.data.MUSIC_MEDIA_URL,
+      mediaToken: parsed.data.MUSIC_MEDIA_TOKEN ?? "",
     },
     participationDecisionContract: parsed.data.PARTICIPATION_DECISION_CONTRACT,
     chat: buildChatConfiguration(parsed.data),

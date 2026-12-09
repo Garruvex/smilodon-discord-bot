@@ -85,6 +85,26 @@ export class MusicBackendUnsupportedError extends MusicError {
   }
 }
 
+// The media service (MUSIC_BACKEND=native) couldn't be reached or kept
+// failing. The queue is kept, so playback can continue once it's back.
+export class MusicServiceUnavailableError extends MusicError {
+  public constructor() {
+    super("The music service isn't reachable right now. Try again in a moment.");
+  }
+}
+
+// The media service understood the request but won't play it (a site that
+// isn't allowed, a bot check, a private video). `message` is the service's
+// explanation, written for users.
+export class MusicSourceRefusedError extends MusicError {
+  public constructor(
+    public readonly code: "refused_site" | "needs_metadata_source" | "not_found" | "bot_check" | "invalid_ref" | "unavailable",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 // The user-facing text for a music failure, in the server's language. A
 // MusicError subclass without its own message here falls back to its
 // English `message`.
@@ -105,5 +125,6 @@ export function musicErrorText(error: MusicError, text: Texts): string {
   }
   if (error instanceof MusicAutoQueueVoteClosedError) return errors.voteClosed;
   if (error instanceof MusicAutoQueueRerollLimitError) return errors.rerollLimit({ limit: error.limit });
+  if (error instanceof MusicSourceRefusedError && error.code === "not_found") return errors.searchEmpty;
   return error.message;
 }

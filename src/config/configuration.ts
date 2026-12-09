@@ -11,11 +11,12 @@ export interface ActivityConfiguration {
 }
 
 export interface MusicBackendConfiguration {
-  // "lavalink" keeps the external Lavalink node; "native" plays in-process
-  // through @discordjs/voice with yt-dlp + ffmpeg.
+  // "lavalink" keeps the external Lavalink node; "native" plays through
+  // @discordjs/voice with audio from the shared media service.
   backend: "lavalink" | "native";
-  ytDlpPath: string;
-  ffmpegPath: string;
+  mediaUrl: string;
+  // Secret. Empty unless backend is "native".
+  mediaToken: string;
 }
 
 export interface LavalinkConfiguration {

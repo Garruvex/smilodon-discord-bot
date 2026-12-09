@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -140,6 +141,26 @@ func (c *Client) Search(ctx context.Context, prefix, text string, limit int) ([]
 	return result.Items, err
 }
 
+// DownloadFormat is FormatSelector without the video fallbacks: a cached
+// file is only worth keeping when it is audio.
+const DownloadFormat = "bestaudio[acodec=opus]/bestaudio"
+
+// DownloadArgs builds the arguments that save target's audio to dest
+// exactly (no extension added, no .part file).
+func DownloadArgs(target, dest string, maxBytes int64, extra []string) []string {
+	args := []string{"--ignore-config", "--no-warnings", "--no-playlist", "--no-progress",
+		"--format", DownloadFormat, "--no-part", "--no-mtime",
+		"--max-filesize", strconv.FormatInt(maxBytes, 10), "--output", dest}
+	args = append(args, extra...)
+	return append(args, "--", target)
+}
+
+// Download saves target's audio to dest.
+func (c *Client) Download(ctx context.Context, target, dest string, maxBytes int64) error {
+	_, err := c.run(ctx, DownloadArgs(target, dest, maxBytes, c.ExtraArgs))
+	return err
+}
+
 type rawFormat struct {
 	URL         string            `json:"url"`
 	HTTPHeaders map[string]string `json:"http_headers"`
@@ -252,4 +273,12 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// CheckInstalled fails when the yt-dlp binary can't be found.
+func CheckInstalled(path string) error {
+	if _, err := exec.LookPath(path); err != nil {
+		return fmt.Errorf("yt-dlp not found at %q: %w", path, err)
+	}
+	return nil
 }

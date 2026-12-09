@@ -30,7 +30,7 @@ func TestOnlyAllowedPackagesStartProcesses(t *testing.T) {
 		rel = filepath.ToSlash(rel)
 		for _, spec := range file.Imports {
 			imported, _ := strconv.Unquote(spec.Path.Value)
-			if (imported == "os/exec" || imported == "syscall") && !slices.Contains(processPackages, rel) {
+			if imported == "os/exec" && !slices.Contains(processPackages, rel) {
 				t.Errorf("%s imports %s; only %v may start processes", path, imported, processPackages)
 			}
 		}

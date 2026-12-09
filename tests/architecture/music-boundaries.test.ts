@@ -53,6 +53,5 @@ describe("music module boundaries", () => {
   });
 });
 
-// The PoC files go when the media service replaces them (migration stage 2).
-const voiceImporters = ["src/infrastructure/native-music/native-player-gateway.ts"];
-const processImporters = ["src/infrastructure/native-music/ffmpeg-opus-stream.ts", "src/infrastructure/native-music/yt-dlp-resolver.ts"];
+const voiceImporters = ["src/infrastructure/native-music/voice-playback-session.ts"];
+const processImporters: string[] = [];

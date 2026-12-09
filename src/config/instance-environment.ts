@@ -9,7 +9,7 @@ const instanceNamePattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 // master's model), and OPENAI_*/GOOGLE_* (the shared per-vendor API key pool
 // every task draws from) — all instance-owned,
 // none inherited from the shared root .env.
-const instanceOwnedEnvironmentPrefixes = ["DISCORD_CLIENT_SECRET", "CHATBOT_", "UTILITY_", "DECISION_", "CAMPAIGN_", "OPENAI_", "GOOGLE_"] as const;
+const instanceOwnedEnvironmentPrefixes = ["DISCORD_CLIENT_SECRET", "CHATBOT_", "UTILITY_", "DECISION_", "CAMPAIGN_", "OPENAI_", "GOOGLE_", "MUSIC_MEDIA_TOKEN"] as const;
 
 export interface LoadedInstanceEnvironment {
   name: string;
@@ -105,6 +105,9 @@ export function validateInstanceIsolation(
   requireUnique(instances, "DISCORD_APPLICATION_ID", true);
   requireUnique(instances, "RUNTIME_DATA_DIRECTORY", true);
   requireUnique(instances, "GUILD_CONFIG_DIRECTORY", true);
+  // Each bot authenticates to the shared media service with its own token,
+  // so one can be revoked without the other and logs say which bot asked.
+  requireUnique(instances, "MUSIC_MEDIA_TOKEN", false);
   // PostgreSQL always derives an isolated schema from INSTANCE_NAME. Sharing
   // DATABASE_URL is therefore safe unless two differently formatted instance
   // names fold to the same PostgreSQL identifier (for example, a-b and a_b).

@@ -8,9 +8,13 @@ x-bot-environment: &bot-environment
   # Keep Activity traffic on the Compose network; cloudflared targets the bot service.
   ACTIVITY_HOST: 0.0.0.0
   ACTIVITY_PORT: 3000
+  # Music: "native" uses the shared media service below; "lavalink" is the
+  # rollback (start it with --profile lavalink and set LAVALINK_PASSWORD).
+  MUSIC_BACKEND: ${MUSIC_BACKEND:-native}
+  MUSIC_MEDIA_URL: http://media:8080
   LAVALINK_HOST: lavalink
   LAVALINK_PORT: 2333
-  LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:?Set LAVALINK_PASSWORD in .env}
+  LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-}
   LAVALINK_SECURE: "false"
   PERSISTENCE_DRIVER: postgres
   POSTGRES_HOST: postgres
@@ -30,16 +34,23 @@ x-bot-service: &bot-service
   depends_on:
     postgres-setup:
       condition: service_completed_successfully
-    lavalink:
-      condition: service_healthy
+  # data: Postgres. music: the media service. default: Discord and the web.
+  networks: [default, data, music]
   volumes:
     - ./config/local:/app/config/local
     - ${DATA_ROOT:-./data}/instances:/app/data/instances
+
+networks:
+  data:
+    internal: true
+  music:
+    internal: true
 
 services:
   postgres:
     image: pgvector/pgvector:0.8.6-pg17
     restart: unless-stopped
+    networks: [default, data]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-fntu_bot}
       POSTGRES_USER: ${POSTGRES_USER:-fntu_bot}
@@ -58,6 +69,7 @@ services:
   postgres-setup:
     image: pgvector/pgvector:0.8.6-pg17
     restart: "no"
+    networks: [data]
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,8 +81,42 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command: ["psql -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector;'"]
 
+  # The shared, locked-down media service: resolves links, keeps a short
+  # prefetch cache in memory and streams Opus to the bots. It has no route
+  # to Postgres and holds none of the bots' secrets.
+  media:
+    image: fntu-media:local
+    build:
+      context: ./media
+      dockerfile: Dockerfile
+      args:
+        BUILD_SHA: ${BUILD_SHA:-unknown}
+    restart: unless-stopped
+    networks: [default, music]
+    environment:
+      # One name:token pair per bot (each token 32+ random characters); each
+      # bot gets its own as MUSIC_MEDIA_TOKEN in its instance env file.
+      MEDIA_TOKENS: ${MEDIA_TOKENS:?Set MEDIA_TOKENS in .env}
+      MUSIC_SOURCES: ${MUSIC_SOURCES:-youtube,soundcloud,bilibili,mixcloud,bandcamp,twitch,vimeo,niconico,discord,spotify}
+      MUSIC_SEARCH_ORDER: ${MUSIC_SEARCH_ORDER:-spotify,youtube}
+      MUSIC_MATCH_ORDER: ${MUSIC_MATCH_ORDER:-youtube-isrc,youtube,soundcloud}
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+      MUSIC_CACHE_MAX_MB: 448
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /cache:size=512m,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700
+      - /tmp:size=16m,noexec,nosuid,nodev
+    mem_limit: 768m
+    pids_limit: 256
+    # Optional (plan §4.8): a throwaway account's cookies as a secret.
+    # secrets: [youtube-cookies]   and   YT_DLP_COOKIES_FILE: /run/secrets/youtube-cookies
+
   lavalink:
     image: ghcr.io/lavalink-devs/lavalink:4-alpine
+    profiles: [lavalink]
     restart: unless-stopped
     environment:
       LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:?Set LAVALINK_PASSWORD in .env}
