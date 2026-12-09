@@ -1,11 +1,13 @@
 # Replacing Lavalink with a native music backend
 
-Status: design plus proof of concept (PoC), 2026-12-09. The PoC is behind
-`MUSIC_BACKEND=native`, and `lavalink` stays the default. §3 is the target
-design: each bot keeps voice and its queues, and one shared, locked-down
-media container does all resolving, downloading and transcoding. §6 is the
-build order, and §9 says what was and wasn't verified. The PoC predates the
-media-container design and still runs yt-dlp and ffmpeg inside the bot.
+Status: built, 2026-12-09, on `feat/native-music-backend`. Lavalink is
+removed: each bot keeps voice and its queues, and one shared, locked-down
+media container (`media/`, Go) does all resolving, downloading and
+transcoding. §3 is the design, §6 the build order, §8 the layout, and §9
+says what was and wasn't verified, with the live checklist that still has
+to pass before release. Stage 5's two-week side-by-side soak was skipped on
+this branch; the rollback is the `v0.3.0` release, the last one with
+Lavalink.
 
 ## 1. Why
 
@@ -762,16 +764,22 @@ measure `docker stats` and per-process RSS during §6 stage 2.
 
 ## 5. Configuration
 
-| Variable | Container | Default | Notes |
+| Variable | Where | Default | Notes |
 |---|---|---|---|
-| `MUSIC_BACKEND` | bot | `lavalink` | `lavalink` or `native`. Implemented. Removed with Lavalink. |
-| `LAVALINK_PASSWORD` | bot | — | Required only when `MUSIC_BACKEND=lavalink`. Implemented. |
-| `YT_DLP_PATH`, `FFMPEG_PATH` | bot now, media later | `yt-dlp`, `ffmpeg` | Implemented for the PoC; move to the media container (§3.10). |
-| `MUSIC_MEDIA_URL`, `MUSIC_MEDIA_TOKEN` | bot | — | Planned (§3.8). |
-| `MEDIA_TOKENS`, `MUSIC_SOURCES`, `MUSIC_SEARCH_ORDER`, `MUSIC_MATCH_ORDER` | media | see §3.8 | Planned (§3.8). |
-| `MUSIC_CACHE_MAX_MB`, `MUSIC_CACHE_TTL_MINUTES` | media | 512, 120 | Planned (§4.4). |
-| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | media | — | Move from the Lavalink container. Planned (§4.3). |
-| `YOUTUBE_COOKIES_FILE`, `YT_DLP_POT_PROVIDER_URL` | media | — | Optional. Planned (§4.8). |
+| `MUSIC_MEDIA_URL` | bot | `http://127.0.0.1:8080` | Compose sets `http://media:8080`. |
+| `MUSIC_MEDIA_TOKEN` | bot (instance file) | — | Required to start the bot. Instance-owned, unique per bot, redacted from logs. |
+| `MEDIA_TOKENS` | media | — | Required. `name:token` pairs, tokens at least 32 characters. |
+| `MEDIA_ADDR` | media | `:8080` | `local:media` uses `127.0.0.1:8080`. |
+| `MUSIC_SOURCES` | media | every site (§4.2) | Add `spotify` to enable Spotify links. |
+| `MUSIC_SEARCH_ORDER`, `MUSIC_MATCH_ORDER` | media | `youtube`; `youtube-isrc,youtube,soundcloud` | Compose defaults search to `spotify,youtube`. |
+| `MUSIC_CACHE_DIR`, `MUSIC_CACHE_MAX_MB`, `MUSIC_CACHE_TTL_MINUTES` | media | `/cache/audio`, 512, 120 | Emptied on every start (§4.4). |
+| `MUSIC_PLAYLIST_LIMIT`, `MEDIA_MAX_STREAMS` | media | 100, 20 | |
+| `YT_DLP_PATH`, `FFMPEG_PATH`, `YT_DLP_JS_RUNTIMES` | media | `yt-dlp`, `ffmpeg`, — | The image pins yt-dlp and sets `quickjs`. |
+| `YT_DLP_COOKIES_FILE` | media | — | Optional (§4.8). |
+| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | media | — | Needed only with `spotify` in `MUSIC_SOURCES`. |
+
+`MUSIC_BACKEND`, the `LAVALINK_*` variables and `YOUTUBE_REFRESH_TOKEN` are
+gone.
 
 ## 6. Migration plan
 
@@ -791,6 +799,11 @@ Lavalink gateway is frozen (bug fixes only) for the whole time.
 | **5. Both bots on native** | No new code: both bots switch to `MUSIC_BACKEND=native` and share the media container | Two weeks of normal use. Lavalink stays in compose (behind a compose profile) as the rollback. | No rollback needed; yt-dlp bot-check and failure counts are acceptable |
 | **6. Remove Lavalink** | Delete the `lavalink` service, `lavalink/application.yml`, the `local:lavalink` scripts, `lavalink-client`, `src/infrastructure/lavalink/`, the `LAVALINK_*` variables, `MUSIC_BACKEND`, and the `YOUTUBE_REFRESH_TOKEN` and remote-cipher setup. Slim `MusicPlayerGateway` (§3.12). | `npm run check` and a short live smoke test | Lavalink is gone |
 | **7. Later, on demand** | The KKBOX adapter (§4.3), more sources from the list in §4.2a | Per item | As needed |
+
+**Progress (2026-12-09):** stages 1 to 4 and 6 are built on
+`feat/native-music-backend`, one commit each. Stage 5's soak was skipped at
+the owner's request, so the live checks of stages 2 to 4 and 6 are gathered
+into one checklist in §9, and `v0.3.0` is the rollback.
 
 ## 7. Risks
 
@@ -822,66 +835,76 @@ Lavalink gateway is frozen (bug fixes only) for the whole time.
   before the next is built, the feature logic is moved with its tests rather
   than rewritten, and the rollback switch stays until the end.
 
-## 8. PoC layout
+## 8. Layout
 
-What the proof of concept contains today. It predates the media-container
-design: it runs yt-dlp and ffmpeg inside the bot. §3.10 says what each part
-becomes.
+**Media service (`media/`, Go):** `api/openapi.yaml` (the contract; Go
+models and the bot's zod schemas are generated from it), `cmd/media`
+(wiring), and `internal/` packages: `config`, `server` (auth, rate limit,
+handlers), `sources` (site registry, canonical refs), `spotify` (metadata
+only), `match` (scoring), `resolve`, `ytdlp`, `transcode`, `cache`,
+`textclean` (shares JSON fixtures with the TypeScript cleaners) and
+`archtest` (only `ytdlp` and `transcode` may run processes). `Dockerfile`
+builds the hardened image; `.github/workflows/media.yml` runs vet, race
+tests, golangci-lint, govulncheck and the generated-code checks.
 
-- `src/infrastructure/native-music/yt-dlp-resolver.ts`: query
-  classification (search vs. allowlisted URL; refuses Spotify, Apple and
-  Deezer), yt-dlp arguments, JSON parsing.
-- `src/infrastructure/native-music/ffmpeg-opus-stream.ts`: ffmpeg arguments
-  (reconnect, headers, input seek, volume, Ogg Opus) and the spawn call.
-- `src/infrastructure/native-music/native-player-gateway.ts`:
-  `MusicPlayerGateway` implementation. Unsupported controls throw
-  `MusicBackendUnsupportedError`.
-- `src/bootstrap/start.ts`: picks the gateway based on `MUSIC_BACKEND`.
-- `src/config/environment.ts`, `configuration.ts`: the flag, binary paths,
-  and `LAVALINK_PASSWORD` required only for Lavalink.
-- Tests: `tests/music/native-music-backend.test.ts`, plus the flag cases in
-  `tests/config/environment.test.ts`.
-- New dependency: `@discordjs/voice@0.19.2`, which brings in
-  `@snazzah/davey` for DAVE and `prism-media`.
+**Bot (TypeScript):**
+
+- `src/domain/music/`: `MusicQueue`, title and artist cleaning, lyric lines.
+- `src/application/music/`: the `MediaService` port, `player/GuildPlayer`
+  (queue, retries, prefetch, position clock) and the `PlaybackSession` port,
+  and `features/` (`AutoQueueService`, `PlaybackLyricsService`,
+  `VoiceLifecycleService`, the `LyricsResolver` port).
+- `src/infrastructure/media-service/`: `MediaServiceClient` and the
+  generated `media-api.gen.ts`.
+- `src/infrastructure/native-music/`: `NativeMusicGateway` and
+  `VoicePlaybackSession` (the only importer of `@discordjs/voice`).
+- `src/infrastructure/lyrics/synced-lyrics-resolver.ts`.
+- `scripts/local-media.ps1` (`npm run local:media`); `local:setup` installs a
+  pinned, hash-checked `yt-dlp.exe`.
+- Tests: `tests/music/native/`, `tests/music/music-queue.test.ts`,
+  `tests/architecture/music-boundaries.test.ts`, and the Go tests.
 
 ## 9. What was and wasn't verified
 
-**Verified (in the dev worktree, Windows, Node 22):**
+**Verified (dev worktree, Windows, Node 22, Go 1.26):**
 
-- With the PoC in place, typecheck, migration checks and the full test suite
-  pass (409 test files and 5,253 tests passed, 7 skipped). ESLint passes on
-  every file this change adds or touches. `npm run lint` over the whole
-  repo still fails with about 1,100 errors that were there before this
-  change, in files it doesn't touch (`src/activity/*.js` browser globals and
-  some campaign files). Because `npm run check` chains its steps with `&&`,
-  the full command still exits 1 because of those.
-- `@snazzah/davey` ships a `linux-x64-musl` prebuilt, so the Alpine runtime
-  image doesn't need a compiler for DAVE.
-- Unit tests cover query classification (search vs. URL, host allowlist
-  including Bilibili, Mixcloud and Discord attachment links, refusal of
-  Spotify, KKBOX, Apple Music and Deezer links, option injection
-  through `--`), parsing of yt-dlp JSON for a single video, a search result,
-  a livestream and an empty search, the ffmpeg arguments (input-side seek,
-  volume, header CR/LF stripping, no seek on livestreams), and the
-  `MUSIC_BACKEND` config rules.
-- `@discordjs/voice`'s `generateDependencyReport()` finds native AES-256-GCM
-  and `@snazzah/davey` 0.1.12, and needs no Opus library for the Ogg Opus
-  passthrough path.
+- After every stage: `tsc`, the full vitest suite (443 files at stage 4),
+  ESLint on every file the change adds or touches, and `go vet` plus
+  `go test` for the media module. `npm run lint` over the whole repo still
+  fails on about 1,000 errors that predate this work, in files it doesn't
+  touch.
+- Unit and contract tests cover: every queue control; routing, refs and
+  refusals for each site; the match scoring; cache singleflight, TTL and
+  LRU; the HTTP server's auth, rate limit and body limits; the client's zod
+  validation and error mapping; `GuildPlayer` retries, early-end reopen,
+  prefetch and filter clock; the autoqueue vote, rerolls and exclusions;
+  lyrics retries and stale results; the lifecycle timers and 24/7; and the
+  boundary rules on both sides.
 
-**Not verified:**
+**Not verified — the live checklist.** None of this has run against real
+Discord, YouTube or Spotify yet. Before release, on one bot in a test server:
 
-- **Nothing was played in a real voice channel.** `yt-dlp` and `ffmpeg` are
-  not installed on the dev machine, and no bot was started against Discord
-  with `MUSIC_BACKEND=native`. The gateway compiles and its pure helpers are
-  tested, but the live voice path (join → resolve → ffmpeg → audio heard)
-  is the first thing stage 2 has to prove.
-- **The livestream claim** (§4.6) is reasoning from how ffmpeg handles HLS,
-  not a test.
-- **All memory and CPU figures** in §4.9 are estimates.
-- The yt-dlp JS-runtime and PO-token details (§4.7, §4.8) must be checked
-  against the release that actually gets pinned.
-- The runtime Docker image doesn't install `ffmpeg` or `yt-dlp`, so the PoC
-  can't play inside the current image. In the target design they go into
-  the separate `media` image (stage 2), never the bot image.
-- **The media-container design (§3) is unbuilt.** None of its API,
-  hardening or network layout exists yet.
+1. `docker compose build media` succeeds (the Docker daemon was off here),
+   the container starts read-only as uid 10001, `/healthz` is healthy, and it
+   can't reach Postgres.
+2. yt-dlp (pinned 2026.12.06) with `quickjs` resolves and downloads a normal
+   YouTube video; ffmpeg streams Ogg Opus that `@discordjs/voice` plays.
+3. Join, link, search, queue controls, seek, volume and every filter preset
+   sound right, and the panel tracks the position.
+4. The next track starts from the cache with no gap.
+5. A 2-hour livestream keeps playing (§4.6) and reopens if it drops.
+6. Restarting the media container mid-song resumes audio at about the same
+   position.
+7. Spotify: about 50 real track, album and playlist links; at least 95 %
+   play the right recording.
+8. Autoqueue: the YouTube mix lookup (`playlist?list=RD…`) returns options,
+   the vote and rerolls work, and the winner plays.
+9. Synced lyrics appear and follow the song.
+10. Stage channels: the bot becomes a speaker.
+11. Disconnect and move cleanup, empty-channel pause and resume, empty-queue
+    leave, and 24/7.
+12. No stutter while the bot is busy chatting; RSS and CPU of both
+    containers measured (§4.9 figures are estimates).
+13. Native Windows: `npm run local:setup` then `local:start` brings up the
+    media service (Go and ffmpeg installed) and the bot plays. yt-dlp on
+    Windows may need a JS runtime such as Deno for YouTube.

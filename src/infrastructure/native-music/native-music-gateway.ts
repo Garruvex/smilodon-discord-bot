@@ -56,7 +56,7 @@ export function toMusicTrack(item: QueueItem): MusicTrack {
   };
 }
 
-// MusicPlayerGateway for MUSIC_BACKEND=native (plan §3.4): a thin adapter
+// MusicPlayerGateway on the shared media service (plan §3.4): a thin adapter
 // that finds or creates each server's GuildPlayer, forwards the commands and
 // panel to it, and builds snapshots from its state.
 export class NativeMusicGateway implements MusicPlayerGateway {
@@ -93,10 +93,6 @@ export class NativeMusicGateway implements MusicPlayerGateway {
     this.logger.info({ userId: clientUser.id, backend: "native" }, "Native music backend ready");
     return Promise.resolve();
   }
-
-  // discord.js forwards voice packets to @discordjs/voice through
-  // guild.voiceAdapterCreator, so nothing has to be relayed by hand.
-  public acceptDiscordGatewayPayload(): void {}
 
   public async enqueue(request: EnqueueRequest): Promise<EnqueueResult> {
     const check = async (): Promise<void> => {

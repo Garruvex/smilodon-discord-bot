@@ -15,7 +15,6 @@ import {
 function createGateway(): MusicPlayerGateway {
   return {
     initialize: vi.fn(() => Promise.resolve()),
-    acceptDiscordGatewayPayload: vi.fn(),
     enqueue: vi.fn(() =>
       Promise.resolve({
         firstTrack: {

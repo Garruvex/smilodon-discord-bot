@@ -461,6 +461,6 @@ messages (a ban uses Discord's own deletion instead).
 | Control panel disappeared or looks wrong | It's restored automatically on bot restart; if the channel or message was deleted, the bot recreates it the next time it needs to render. |
 | Admin panel messages went missing or out of order | The bot reposts deleted panel messages itself; if it stopped (see `/status`), run `/settings-access repair-panel`. |
 
-For setup, hosting, and deployment topics — environment files, Lavalink,
+For setup, hosting, and deployment topics — environment files, the media service,
 Docker, multiple bot instances — see the [README](../README.md) and the
 [launch command cheatsheet](launch-cheatsheet.md).

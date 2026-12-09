@@ -524,7 +524,7 @@ export class ControlChannelService {
       await this.guildLocks.run(interaction.guildId, async () => {
         try {
           // The bot's actual Discord voice connection is authoritative over
-          // whatever channel the Lavalink player still thinks it's in. A
+          // whatever channel the music player still thinks it's in. A
           // mismatch (kick, channel deletion, a missed VoiceStateUpdate) means
           // the player is stale — destroy it now rather than let
           // channel-mismatch checks (e.g. 24/7's assertControllablePlayer)
@@ -539,7 +539,7 @@ export class ControlChannelService {
             // Optimistic instant feedback: render the predicted post-action
             // state (or, for controls without a predictor, just the clicked
             // button disabled) immediately, rather than leaving the panel
-            // looking unresponsive for the duration of the Lavalink round
+            // looking unresponsive for the duration of the media-service round
             // trip. The authoritative write below always reconciles with
             // ground truth afterward, so a failed/incorrect prediction
             // self-corrects immediately. Controls whose result is already a
@@ -682,7 +682,7 @@ export class ControlChannelService {
     // catches a rejection, so an uncaught error here becomes an unhandled
     // promise rejection, which crashes the whole process under Node's
     // default unhandled-rejection behavior. A single tick failing (a
-    // transient Discord/Lavalink error) must not take the bot down; the next
+    // transient Discord/media-service error) must not take the bot down; the next
     // tick or event-driven refresh will simply pick it back up.
     try {
       await this.guildLocks.run(guildId, () => this.playerGateway.reconcileVoiceState(guildId));
@@ -802,7 +802,7 @@ export class ControlChannelService {
 
   // A track identity key for ensureLyricsMessage — good enough to detect
   // "this is a different song" for the panel's purposes without needing
-  // Lavalink's own internal track id, which isn't exposed at this layer.
+  // the player's own internal queue id, which isn't exposed at this layer.
   private lyricsTrackKey(snapshot: MusicPlayerSnapshot | null): string | null {
     if (snapshot?.lyricsEnabled !== true) return null;
     const track = snapshot?.currentTrack;

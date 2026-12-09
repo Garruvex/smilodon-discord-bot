@@ -24,10 +24,9 @@ function Test-TcpPort {
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $persistenceDriver = if ($env:PERSISTENCE_DRIVER) { $env:PERSISTENCE_DRIVER } else { "file" }
-$lavalinkHost = if ($env:LAVALINK_HOST) { $env:LAVALINK_HOST } else { "127.0.0.1" }
-$lavalinkPort = if ($env:LAVALINK_PORT) { [int]$env:LAVALINK_PORT } else { 2333 }
+$mediaUri = [Uri]$(if ($env:MUSIC_MEDIA_URL) { $env:MUSIC_MEDIA_URL } else { "http://127.0.0.1:8080" })
 
-$requiredPorts = @{ "Lavalink" = @{ Host = $lavalinkHost; Port = $lavalinkPort } }
+$requiredPorts = @{ "Media service" = @{ Host = $mediaUri.Host; Port = $mediaUri.Port } }
 if ($persistenceDriver -eq "postgres") {
   if (-not $env:DATABASE_URL) {
     throw "DATABASE_URL is required when PERSISTENCE_DRIVER=postgres."

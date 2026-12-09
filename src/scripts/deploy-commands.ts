@@ -16,7 +16,6 @@ const discordClient = createDiscordClient();
 const auditLogService = new AuditLogService(discordClient, guildConfigurationProvider, logger);
 const unavailableMusicGateway: MusicPlayerGateway = {
   initialize: () => Promise.resolve(),
-  acceptDiscordGatewayPayload: () => undefined,
   enqueue: () => Promise.reject(new Error("Music is unavailable during command deployment.")),
   pause: () => Promise.reject(new Error("Music is unavailable during command deployment.")),
   resume: () => Promise.reject(new Error("Music is unavailable during command deployment.")),

@@ -5,7 +5,7 @@ export default tseslint.config(
   eslint.configs.recommended,
   {
     // tools/local holds workspace-installed runtime software (a downloaded
-    // Lavalink.jar, a portable JRE, Postgres data files, download caches) —
+    // yt-dlp.exe, Postgres data files, download caches) —
     // not project source, and not JS/TS this project authored, so it must
     // never be linted as if it were.
     ignores: ["coverage/**", "dist/**", "node_modules/**", "tools/local/**"],

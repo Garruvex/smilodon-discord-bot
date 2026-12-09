@@ -75,7 +75,7 @@ export class MusicAutoQueueRerollLimitError extends MusicError {
   }
 }
 
-// The media service (MUSIC_BACKEND=native) couldn't be reached or kept
+// The media service couldn't be reached or kept
 // failing. The queue is kept, so playback can continue once it's back.
 export class MusicServiceUnavailableError extends MusicError {
   public constructor() {

@@ -167,7 +167,7 @@ export interface GuildMusicConfiguration {
   openQueueRequestsEnabled: boolean;
   // On by default. While autoqueue is picking the next track, listeners
   // vote between a few recommendations instead of the bot taking the first
-  // one (see the autoqueue vote in LavalinkPlayerGateway). Off means plain
+  // one (see AutoQueueService). Off means plain
   // autoqueue with no vote message.
   autoQueueVoteEnabled: boolean;
   autoQueueVoteBarStyle: AutoQueueVoteBarStyle;

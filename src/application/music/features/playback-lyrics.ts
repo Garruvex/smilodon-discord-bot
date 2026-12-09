@@ -33,7 +33,7 @@ export interface LyricsSnapshot {
 
 // Synced lyrics for what each server is playing (plan §3.4): lookup with
 // bounded retries, the per-server state, and line windowing for the panel.
-// Moved from LavalinkPlayerGateway; the YouTube-plugin fallback has no
+// Moved from the old Lavalink gateway; the YouTube-plugin fallback has no
 // counterpart, so LRCLIB/NetEase is the only source.
 export class PlaybackLyricsService {
   private readonly guilds = new Map<string, GuildState>();

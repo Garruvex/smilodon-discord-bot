@@ -4,7 +4,7 @@ A configurable TypeScript Discord bot that can serve FNTU, Smilodon, or other
 communities from one maintainable codebase. Server-specific features, roles,
 channels, branding, and music policies live in validated local guild profiles.
 
-It runs a Lavalink-backed music player with a persistent, restart-safe
+It runs a music player backed by a small shared media service with a persistent, restart-safe
 control panel; role-gated slash commands for music, moderation, and fun/image
 commands; a mention-based (and optional ambient) AI chatbot with per-guild
 personality, memory, and tool calling; and a global `/setup` flow so a server
@@ -19,7 +19,8 @@ the [user guide](docs/user-guide.md). For internal architecture, see
 - Role-first access control (bot administrator, music controller, restricted,
   chatbot groups) with an optional bot-owner bypass and default-deny behavior
   for unconfigured guilds.
-- A Lavalink v4 music player: playback, queue management, loop, volume,
+- A music player on a shared Go media service (YouTube, SoundCloud, Bandcamp,
+  Spotify links matched to playable copies, and more): playback, queue management, loop, volume,
   autoplay, 24/7 mode, shuffle, filters, seeking, and a persistent two-row
   control panel with song requests typed directly into the control channel.
   With autoplay on, listeners in the voice channel vote on which related
@@ -52,7 +53,8 @@ the [user guide](docs/user-guide.md). For internal architecture, see
 
 - Node.js 20 or newer
 - A Discord application and bot token
-- A Lavalink v4 node with at least one usable search source
+- The media service in `media/`: Docker, or for native runs Go 1.26+, ffmpeg
+  and yt-dlp (`local:setup` installs a pinned yt-dlp)
 - The Discord `Message Content Intent` enabled for the application
 
 ## Deployment
@@ -85,7 +87,7 @@ Keep shared infrastructure in `.env`:
 
 ```env
 DEFAULT_INSTANCE=myinstance
-LAVALINK_PASSWORD=choose_a_private_lavalink_password
+MEDIA_TOKENS=myinstance:a_random_token_of_at_least_32_characters
 POSTGRES_PASSWORD=choose_a_private_database_password
 ```
 
@@ -160,25 +162,18 @@ Grant the bot these permissions:
 Open the generated URL and select the target server. The bot's server role must
 be above any role it needs to create, assign, or manage.
 
-### 5. Initialize YouTube OAuth for local Lavalink
+### 5. Give the bot its media-service token
 
-For the first authorization, run Lavalink without the Discord bot:
-
-```powershell
-npm.cmd run local:lavalink
-```
-
-Open the Google device URL printed by Lavalink and enter the displayed code.
-Use a separate/burner Google account, as recommended by the YouTube source
-plugin. When Lavalink prints the refresh token, store it only in `.env`:
+Each bot authenticates to the shared media service with its own token. Put the
+same value you listed for it in `MEDIA_TOKENS` into its instance file, and use
+a different token for every bot:
 
 ```env
-YOUTUBE_REFRESH_TOKEN=the_generated_refresh_token
+MUSIC_MEDIA_TOKEN=a_random_token_of_at_least_32_characters
 ```
 
-The refresh token is a secret. `lavalink/application.yml` reads it through the
-`YOUTUBE_REFRESH_TOKEN` environment variable. Stop Lavalink with `Ctrl+C` and
-restart it; a valid saved token prevents a new device authorization prompt.
+The token is a secret. Native runs reach the service at
+`http://127.0.0.1:8080`; override it with `MUSIC_MEDIA_URL` if needed.
 
 ### 6. Start and initialize the server
 
@@ -190,8 +185,8 @@ npm.cmd run local:setup
 npm.cmd run local:start
 ```
 
-`local:setup` is safe to rerun and installs workspace-local Java, Lavalink,
-PostgreSQL, and the required plugins. `local:start` automatically starts
+`local:setup` is safe to rerun and installs a pinned, hash-checked yt-dlp and
+workspace-local PostgreSQL (install ffmpeg and Go yourself). `local:start` automatically starts
 PostgreSQL and applies migrations when the selected instance uses the
 `postgres` driver. After inviting the bot, the server owner
 or a member with Discord's **Manage Server** permission can run
@@ -258,16 +253,18 @@ every server.
 For a compact list of native, Docker, deployment, and multi-instance commands,
 see the [launch command cheatsheet](docs/launch-cheatsheet.md).
 
-Docker Compose runs PostgreSQL 17 with pgvector, Lavalink, and the declared bot
-services in the same private network. Database and Lavalink ports are bound
-only to Windows localhost, not to the public network.
+Docker Compose runs PostgreSQL 17 with pgvector, the media service, and the
+declared bot services on private networks. The database port is bound only to
+Windows localhost; the media service has no published port and no route to
+the database.
 
 [`compose.example.yaml`](compose.example.yaml) is the generic copy-and-edit
 template. Copy it to `compose.yaml` and replace the `myinstance` placeholders
 with the instance names used in your own deployment.
 
 1. Install Docker Desktop and start its Linux container engine.
-2. Set `DATA_ROOT`, `POSTGRES_PASSWORD`, and `LAVALINK_PASSWORD` in `.env`.
+2. Set `DATA_ROOT`, `POSTGRES_PASSWORD`, and `MEDIA_TOKENS` in `.env`, and
+  each bot's `MUSIC_MEDIA_TOKEN` in its instance file.
   The bot services and their instance files are listed directly in your local
   `compose.yaml`.
 3. Validate the configured instances:
@@ -308,8 +305,8 @@ This deploys for every `bot-*` service in `compose.yaml`; pass instance names
 `stack:restart:bot` works the same way.
 
 Stop the stack with `npm.cmd run stack:down`. Persistent Docker state is
-organized below `DATA_ROOT` (default `./data`): PostgreSQL under `postgres/`,
-Lavalink under `lavalink/`, and bot runtime state under `instances/<name>/`.
+organized below `DATA_ROOT` (default `./data`): PostgreSQL under `postgres/`
+and bot runtime state under `instances/<name>/`.
 Guild configuration remains under `config/local/instances/<name>/`.
 
 To deliberately discard the shared PostgreSQL cluster and rebuild all declared
@@ -325,8 +322,9 @@ npm.cmd run services:start:docker
 npm.cmd run dev
 ```
 
-PostgreSQL and Lavalink bind only to Windows localhost for native development;
-containers reach them through the private Compose network. PostgreSQL data is
+PostgreSQL binds only to Windows localhost for native development; containers
+reach it and the media service through private Compose networks. A native bot
+needs the media service too: run `npm.cmd run local:media` alongside it. PostgreSQL data is
 stored under `${DATA_ROOT}/postgres`. Compose always selects PostgreSQL
 persistence, creates one schema per instance, and runs Drizzle migrations
 before starting each bot.
@@ -366,24 +364,24 @@ transaction and preserves database rows that already exist.
 #### Spotify links
 
 Create a Spotify Web API application, then set `SPOTIFY_CLIENT_ID` and
-`SPOTIFY_CLIENT_SECRET` in `.env`. Compose passes both values only to Lavalink;
-they are not stored in guild configuration or the Docker image. LavaSrc resolves
-Spotify metadata and mirrors playback through the configured YouTube/SoundCloud
-providers because Spotify itself is not used as the audio stream.
+`SPOTIFY_CLIENT_SECRET` in `.env`. Compose passes both values only to the media
+service; they are not stored in guild configuration or any image. Spotify is
+used for metadata only: each song plays from a matching copy on YouTube or
+SoundCloud, never from Spotify's own audio.
 
 ### Native Windows startup without Docker
 
 For an initial Windows test, the bot can use file persistence and a downloaded
-workspace-local Java/Lavalink runtime. No system Java or PostgreSQL installation
-is required.
+natively run media service. No PostgreSQL installation is required; Go and
+ffmpeg are.
 
 ```powershell
 npm.cmd run local:setup
 npm.cmd run local:start
 ```
 
-`local:setup` downloads Eclipse Temurin JRE 21 and Lavalink into the ignored
-`tools/local` directory. `local:start` launches Lavalink and, when selected,
+`local:setup` downloads yt-dlp (and portable PostgreSQL) into the ignored
+`tools/local` directory. `local:start` launches the media service and, when selected,
 PostgreSQL; waits for their configured ports; applies database migrations; then
 starts one stable TypeScript bot process. Stop the process group with `Ctrl+C`.
 Use `npm.cmd run dev` separately only when intentional TypeScript hot reload is
@@ -391,8 +389,8 @@ needed; do not run it alongside `local:start` for the same Discord application.
 
 ### Multiple Discord applications
 
-The root `.env` contains shared infrastructure values such as Lavalink,
-Spotify, YouTube OAuth, and PostgreSQL administration. Each Discord application
+The root `.env` contains shared infrastructure values such as the media
+service tokens, Spotify, and PostgreSQL administration. Each Discord application
 and its optional chat providers are defined in
 `config/instances/<instance>.env`. The command argument must exactly match that
 filename: `myinstance` loads `config/instances/myinstance.env`.
@@ -445,9 +443,9 @@ Names can also be supplied to run a selected subset:
 npm.cmd run instances:start -- myinstance otherinstance
 ```
 
-Each bot remains a separate process and Discord/Lavalink session, but the
+Each bot remains a separate process and Discord session, but the
 combined launcher prefixes their output and stops the group if a process fails.
-To start the workspace-local Lavalink service and every discovered bot with one
+To start the media service and every discovered bot with one
 native command, run:
 
 ```powershell
@@ -455,7 +453,7 @@ npm.cmd run instances:start:local
 ```
 
 Names may be supplied to `instances:start:local` to launch only those bots. It
-starts workspace-local Lavalink (and PostgreSQL, when any selected instance
+starts the media service (and PostgreSQL, when any selected instance
 uses it) before launching
 the selected instances. Each PostgreSQL-backed instance must point at an
 existing logical database, or instances may share a database with isolated
@@ -780,8 +778,8 @@ the same as anything a member ever said publicly in the guild.
 
 ## Configuration boundaries
 
-The root `.env` contains shared infrastructure secrets such as Lavalink and
-provider credentials. Each instance file contains that Discord application's
+The root `.env` contains shared infrastructure secrets such as the media
+service tokens and provider credentials. Each instance file contains that Discord application's
 token, application ID, trusted operator IDs, persistence connection, and local
 paths. Local YAML profiles contain ordinary guild policy and are ignored by Git.
 

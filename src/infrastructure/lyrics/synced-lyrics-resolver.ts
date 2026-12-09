@@ -10,7 +10,7 @@ import type {
 import { lookupSyncedLyrics, lyricsCacheIdentity } from "./synced-lyrics-client.js";
 
 // LyricsResolver on LRCLIB/NetEase with the shared cross-instance cache.
-// Moved from LavalinkPlayerGateway's resolveSyncedLyrics/lookupAndReportLyrics.
+// Moved from the old Lavalink gateway's lyrics lookup.
 export class SyncedLyricsResolver implements LyricsResolver {
   // One lookup per cache key at a time: the vote's lyrics check and the
   // winner starting to play commonly ask for the same track moments apart.

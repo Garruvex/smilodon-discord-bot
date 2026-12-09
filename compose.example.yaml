@@ -8,14 +8,8 @@ x-bot-environment: &bot-environment
   # Keep Activity traffic on the Compose network; cloudflared targets the bot service.
   ACTIVITY_HOST: 0.0.0.0
   ACTIVITY_PORT: 3000
-  # Music: "native" uses the shared media service below; "lavalink" is the
-  # rollback (start it with --profile lavalink and set LAVALINK_PASSWORD).
-  MUSIC_BACKEND: ${MUSIC_BACKEND:-native}
+  # Music plays through the shared media service below.
   MUSIC_MEDIA_URL: http://media:8080
-  LAVALINK_HOST: lavalink
-  LAVALINK_PORT: 2333
-  LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-}
-  LAVALINK_SECURE: "false"
   PERSISTENCE_DRIVER: postgres
   POSTGRES_HOST: postgres
   POSTGRES_PORT: 5432
@@ -34,6 +28,8 @@ x-bot-service: &bot-service
   depends_on:
     postgres-setup:
       condition: service_completed_successfully
+    media:
+      condition: service_healthy
   # data: Postgres. music: the media service. default: Discord and the web.
   networks: [default, data, music]
   volumes:
@@ -113,29 +109,6 @@ services:
     pids_limit: 256
     # Optional (plan §4.8): a throwaway account's cookies as a secret.
     # secrets: [youtube-cookies]   and   YT_DLP_COOKIES_FILE: /run/secrets/youtube-cookies
-
-  lavalink:
-    image: ghcr.io/lavalink-devs/lavalink:4-alpine
-    profiles: [lavalink]
-    restart: unless-stopped
-    environment:
-      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:?Set LAVALINK_PASSWORD in .env}
-      YOUTUBE_REFRESH_TOKEN: ${YOUTUBE_REFRESH_TOKEN:-}
-      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
-      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
-      _JAVA_OPTIONS: -Xms256m -Xmx768m
-    volumes:
-      - ./lavalink/application.yml:/opt/Lavalink/application.yml:ro
-      - ${DATA_ROOT:-./data}/lavalink/plugins:/opt/Lavalink/plugins
-      - ${DATA_ROOT:-./data}/lavalink/logs:/opt/Lavalink/logs
-    ports:
-      - "127.0.0.1:${LAVALINK_PORT:-2333}:2333"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- --header=\"Authorization: $${LAVALINK_PASSWORD}\" http://127.0.0.1:2333/version >/dev/null"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 20s
 
   # Duplicate this service for each application. Replace every "myinstance"
   # with the INSTANCE_NAME and instance env filename you want to run.

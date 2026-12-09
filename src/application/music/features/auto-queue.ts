@@ -77,7 +77,7 @@ function leadingIndex(vote: VoteState): number {
 }
 
 // Autoqueue and its "what plays next" vote (plan §3.4), moved from
-// LavalinkPlayerGateway and LavalinkAutoQueue onto the media service's
+// the old Lavalink gateway onto the media service's
 // resolve and search.
 export class AutoQueueService {
   private readonly guilds = new Map<string, GuildState>();

@@ -11,19 +11,10 @@ export interface ActivityConfiguration {
 }
 
 export interface MusicBackendConfiguration {
-  // "lavalink" keeps the external Lavalink node; "native" plays through
-  // @discordjs/voice with audio from the shared media service.
-  backend: "lavalink" | "native";
+  // The shared media service (media/) that resolves and streams audio.
   mediaUrl: string;
-  // Secret. Empty unless backend is "native".
+  // Secret: this bot's own media-service token; empty when unset.
   mediaToken: string;
-}
-
-export interface LavalinkConfiguration {
-  host: string;
-  port: number;
-  password: string;
-  secure: boolean;
 }
 
 // The knobs every provider variant carries regardless of which block
@@ -123,9 +114,7 @@ export interface ApplicationConfiguration {
     driver: "file" | "postgres";
     databaseUrl: string | null;
   };
-  lavalink: LavalinkConfiguration;
-  // Optional like `activity`: hand-built test configurations omit it, and
-  // absent means the Lavalink backend.
+  // Optional like `activity`: hand-built test configurations omit it.
   music?: MusicBackendConfiguration;
   // The main chatbot persona/reply model (CHATBOT_* env vars). Keyed by
   // provider so each variant only carries the knobs that provider actually

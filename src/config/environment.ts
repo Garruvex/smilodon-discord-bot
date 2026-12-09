@@ -52,20 +52,11 @@ const environmentSchema = z.object({
   RUNTIME_DATA_DIRECTORY: z.string().min(1).default("./data/local"),
   PERSISTENCE_DRIVER: z.enum(["file", "postgres"]).default("file"),
   DATABASE_URL: z.string().url().optional(),
-  LAVALINK_HOST: z.string().min(1).default("127.0.0.1"),
-  LAVALINK_PORT: z.coerce.number().int().min(1).max(65_535).default(2333),
-  // Required only while MUSIC_BACKEND=lavalink (checked in loadConfiguration).
-  LAVALINK_PASSWORD: optionalNonEmptyString,
-  LAVALINK_SECURE: z
-    .enum(["true", "false"])
-    .default("false")
-    .transform((value) => value === "true"),
-  // Which music backend plays audio. "lavalink" (default) is the existing
-  // Lavalink node; "native" plays through @discordjs/voice with audio from
-  // the shared media service (docs/music-backend-replacement-plan.md).
-  MUSIC_BACKEND: z.enum(["lavalink", "native"]).default("lavalink"),
+  // The shared media service that resolves links and streams audio
+  // (media/, docs/music-backend-replacement-plan.md).
   MUSIC_MEDIA_URL: z.string().url().default("http://127.0.0.1:8080"),
-  // This bot's token for the media service; required for MUSIC_BACKEND=native.
+  // This bot's own token for the media service (one per bot). Only the bot
+  // itself needs it (start.ts checks); tools like command deployment don't.
   MUSIC_MEDIA_TOKEN: optionalNonEmptyString,
   // One API key per supported vendor, shared by both CHATBOT_* and UTILITY_*
   // below — whichever provider a task selects, its credential is looked up
@@ -228,16 +219,6 @@ export function loadConfiguration(
     if (!parsed.data.DECISION_API_KEY && !parsed.data.OPENAI_API_KEY) throw new Error("Native Decisions requires DECISION_API_KEY or OPENAI_API_KEY");
   }
 
-  if (parsed.data.MUSIC_BACKEND === "lavalink" && !parsed.data.LAVALINK_PASSWORD) {
-    throw new Error(
-      "Invalid application configuration: LAVALINK_PASSWORD is required when MUSIC_BACKEND=lavalink",
-    );
-  }
-  if (parsed.data.MUSIC_BACKEND === "native" && !parsed.data.MUSIC_MEDIA_TOKEN) {
-    throw new Error(
-      "Invalid application configuration: MUSIC_MEDIA_TOKEN is required when MUSIC_BACKEND=native",
-    );
-  }
 
   if (parsed.data.PERSISTENCE_DRIVER === "postgres" && !parsed.data.DATABASE_URL) {
     throw new Error(
@@ -314,14 +295,7 @@ export function loadConfiguration(
       driver: parsed.data.PERSISTENCE_DRIVER,
       databaseUrl: parsed.data.DATABASE_URL ?? null,
     },
-    lavalink: {
-      host: parsed.data.LAVALINK_HOST,
-      port: parsed.data.LAVALINK_PORT,
-      password: parsed.data.LAVALINK_PASSWORD ?? "",
-      secure: parsed.data.LAVALINK_SECURE,
-    },
     music: {
-      backend: parsed.data.MUSIC_BACKEND,
       mediaUrl: parsed.data.MUSIC_MEDIA_URL,
       mediaToken: parsed.data.MUSIC_MEDIA_TOKEN ?? "",
     },

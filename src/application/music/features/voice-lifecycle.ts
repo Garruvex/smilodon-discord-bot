@@ -20,7 +20,7 @@ interface GuildState {
 
 // When the bot leaves, pauses or stays (plan §3.4): the empty-queue and
 // empty-channel timers, auto-pause and resume, and 24/7 mode, following
-// each server's music settings. Moved from LavalinkPlayerGateway.
+// each server's music settings. Moved from the old Lavalink gateway.
 export class VoiceLifecycleService {
   private readonly guilds = new Map<string, GuildState>();
 
