@@ -44,6 +44,8 @@
     "db:studio": "drizzle-kit studio",
     "lint": "eslint .",
     "lyrics:cache:clear": "tsx src/scripts/clear-lyrics-cache.ts",
+    "media:generate": "tsx src/scripts/generate-media-api.ts && cd media && go generate ./...",
+    "media:test": "cd media && go vet ./... && go test ./...",
     "migrations:check": "tsx src/scripts/normalize-postgres-migrations.ts --check && tsx src/scripts/normalize-sqlite-migrations.ts --check",
     "local:bot": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/local-bot.ps1",
     "local:check-token": "tsx src/scripts/check-discord-token.ts",

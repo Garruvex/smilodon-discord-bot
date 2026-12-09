@@ -1,6 +1,7 @@
 import { Converter } from "opencc-js/t2cn";
 import { z } from "zod";
 
+import { cleanTrackTitle } from "../../domain/music/track-title.js";
 import {
   LyricsProviderError,
   requestProviderJson,
@@ -51,16 +52,6 @@ function parseSyncedLyrics(syncedLyrics: string): SyncedLyricLine[] {
 // app): LRCLIB first, NetEase Cloud Music as the fallback. See that
 // project's internal/lyrics/lyrics.go for the original.
 
-// Strips YouTube/video-style suffixes — "(Official Video)", "[Official
-// Music Video]", "(Lyrics)", "(Audio)", "(Visualizer)" — that Lavalink's
-// track title carries verbatim when a track was resolved via YouTube search
-// rather than Spotify, and which LRCLIB's own titles never include.
-const metadataSuffixPattern = /\s*[[(【](?:official\s+)?(?:(?:music\s+)?video(?:\s+clip)?|mv|audio|lyrics?|lyric\s+video|visuali[sz]er)[\])】]/gi;
-// The same suffixes without brackets, trailing after a dash or pipe — Asian
-// label uploads often write "…】-Official Music Video" or "… | Official MV".
-const trailingMetadataPattern = /\s*[-–—|]\s*(?:official\s+)?(?:(?:music\s+)?video|mv|audio|lyrics?(?:\s+video)?|visuali[sz]er)\s*$/i;
-// Some uploads attach "Official MV" directly to the closing song bracket.
-const postBracketMetadataPattern = /(?<=[】》〗〉」』〕］\]）)｣｝}⟧⟩])\s*(?:official\s+)?(?:(?:music\s+)?video|mv|audio|lyrics?(?:\s+video)?|visuali[sz]er)\s*$/i;
 const appearanceCreditPattern = /\s*[(（]\s*(?:特別演出|特别演出|special\s+appearance)\s*[:：][^)）]*[)）]\s*$/i;
 const artistTitleSeparatorPattern = /\s+[-–—]\s+/;
 // "周杰倫 Jay Chou【夜曲 Nocturne】" — the CJK-upload counterpart of
@@ -96,8 +87,7 @@ const versionMarkerPattern = /\b(live|remix|acoustic|instrumental|karaoke|demo|e
 const artistSeparatorPattern = /\s*(?:,|&|\/|;|、|，|\bfeat(?:uring)?\.?\b|\bft\.?\b|和|與|与)\s*/gi;
 
 function stripMetadataSuffix(value: string): string {
-  return value.replace(metadataSuffixPattern, " ").trim()
-    .replace(trailingMetadataPattern, "").replace(postBracketMetadataPattern, "").trim();
+  return cleanTrackTitle(value);
 }
 
 function stripAppearanceCredit(value: string): string {
