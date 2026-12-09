@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Client } from "discord.js";
 
+import type { LyricsResolution } from "../../../src/application/music/features/lyrics-resolver.js";
 import { MusicPlayerNotFoundError, MusicSourceRefusedError } from "../../../src/application/music/music-errors.js";
 import { MusicEventBus } from "../../../src/application/music/music-event-bus.js";
 import type { GuildConfigurationProvider } from "../../../src/config/guild-configuration-provider.js";
@@ -23,10 +24,13 @@ function setup(): { gateway: NativeMusicGateway; media: FakeMedia; sessions: Fak
     return Promise.resolve();
   });
   const provider = { find: () => ({ music: { defaultVolume: 70 } }) } as unknown as GuildConfigurationProvider;
-  const gateway = new NativeMusicGateway(fakeClient(), media, silentLogger, bus, provider, () => {
-    const session = new FakeSession();
-    sessions.push(session);
-    return Promise.resolve(session);
+  const gateway = new NativeMusicGateway(fakeClient(), media, silentLogger, bus, provider, {
+    lyricsResolver: { resolve: (): Promise<LyricsResolution> => Promise.resolve({ status: "not_found" }) },
+    createSession: (): Promise<FakeSession> => {
+      const session = new FakeSession();
+      sessions.push(session);
+      return Promise.resolve(session);
+    },
   });
   return { gateway, media, sessions, reasons };
 }

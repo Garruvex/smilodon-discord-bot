@@ -139,3 +139,26 @@ describe("GuildPlayer", () => {
     expect(types(events).at(-1)).toBe("destroyed");
   });
 });
+
+describe("GuildPlayer autoqueue hook", () => {
+  it("asks for more when the queue runs out, on finish and on skip", async () => {
+    const session = new FakeSession();
+    const media = new FakeMedia();
+    const asked: string[] = [];
+    const player = new GuildPlayer({
+      guildId: "g", voiceChannelId: "v", textChannelId: "t", session, media, logger: silentLogger, volume: 100,
+      onEvent: (): void => undefined,
+      whenQueueRunsOut: (last): Promise<readonly { track: ReturnType<typeof track>; requestedByUserId: string }[]> => {
+        asked.push(last.track.ref);
+        return Promise.resolve(asked.length === 1 ? [item("auto")] : []);
+      },
+    });
+    await player.add([item("a")]);
+    session.end("finished", 200_000);
+    await flush();
+    expect(player.current?.track.ref).toBe("auto");
+    await player.skip();
+    expect(asked).toEqual(["a", "auto"]);
+    expect(player.current).toBeNull();
+  });
+});

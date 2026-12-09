@@ -75,16 +75,6 @@ export class MusicAutoQueueRerollLimitError extends MusicError {
   }
 }
 
-// A control the selected music backend doesn't implement yet (the native
-// backend proof of concept, see docs/music-backend-replacement-plan.md).
-// English-only on purpose: it only shows while MUSIC_BACKEND=native is
-// being trialled.
-export class MusicBackendUnsupportedError extends MusicError {
-  public constructor(feature: string) {
-    super(`${feature} isn't supported by the native music backend yet.`);
-  }
-}
-
 // The media service (MUSIC_BACKEND=native) couldn't be reached or kept
 // failing. The queue is kept, so playback can continue once it's back.
 export class MusicServiceUnavailableError extends MusicError {

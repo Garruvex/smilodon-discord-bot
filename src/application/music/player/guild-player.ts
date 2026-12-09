@@ -45,6 +45,9 @@ export interface GuildPlayerOptions {
   readonly volume: number;
   readonly onEvent: (event: GuildPlayerEvent) => void;
   readonly random?: () => number;
+  // Asked for more items when the queue runs out after `last` (autoqueue);
+  // an empty answer ends playback.
+  readonly whenQueueRunsOut?: (last: QueueItem) => Promise<readonly QueueItem[]>;
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
@@ -85,6 +88,10 @@ export class GuildPlayer {
     return this.queue.upcoming;
   }
 
+  public get previous(): readonly QueueItem[] {
+    return this.queue.previous;
+  }
+
   public get previousCount(): number {
     return this.queue.previous.length;
   }
@@ -122,9 +129,9 @@ export class GuildPlayer {
   }
 
   public async skip(): Promise<QueueItem | null> {
-    const next = this.queue.next("skipped");
-    await this.playOrEnd(next);
-    return next;
+    const last = this.queue.current;
+    await this.playOrEnd(this.queue.next("skipped"), last);
+    return this.queue.current;
   }
 
   public async skipTo(position: number): Promise<QueueItem | null> {
@@ -212,7 +219,22 @@ export class GuildPlayer {
     if (this.queue.current) await this.startCurrent(this.positionMs, false);
   }
 
-  private async playOrEnd(next: QueueItem | null): Promise<void> {
+  private async playOrEnd(next: QueueItem | null, last: QueueItem | null): Promise<void> {
+    if (!next && last && this.options.whenQueueRunsOut && !this.destroyed) {
+      const generation = this.generation;
+      let more: readonly QueueItem[] = [];
+      try {
+        more = await this.options.whenQueueRunsOut(last);
+      } catch (error) {
+        this.options.logger.warn({ error }, "Finding more to play failed");
+      }
+      // Something else (a /play, a stop) changed the player meanwhile.
+      if (generation !== this.generation || this.destroyed) return;
+      if (more.length > 0 && this.queue.current === null) {
+        this.queue.add(...more);
+        next = this.queue.current;
+      }
+    }
     if (next) {
       await this.startCurrent(0, true);
       return;
@@ -267,7 +289,7 @@ export class GuildPlayer {
     if (error instanceof MusicSourceRefusedError) {
       this.options.logger.warn({ ref: item.track.ref, code: error.code }, "Media service refused a queued track; skipping");
       this.emit({ type: "trackFailed", item, error });
-      await this.playOrEnd(this.queue.next("skipped"));
+      await this.playOrEnd(this.queue.next("skipped"), item);
       return;
     }
     await this.retryOrSkip(item, startMs, error);
@@ -279,7 +301,7 @@ export class GuildPlayer {
       this.options.logger.warn({ ref: item.track.ref, error: error instanceof Error ? error.message : String(error) }, "Track kept failing; skipping");
       if (error instanceof MusicServiceUnavailableError) this.emit({ type: "mediaUnavailable" });
       this.emit({ type: "trackFailed", item, error });
-      await this.playOrEnd(this.queue.next("skipped"));
+      await this.playOrEnd(this.queue.next("skipped"), item);
       return;
     }
     const generation = this.generation;
@@ -298,7 +320,7 @@ export class GuildPlayer {
       await this.retryOrSkip(item, item.track.isLive ? 0 : position, new Error(`stream ended (${reason})`));
       return;
     }
-    await this.playOrEnd(this.queue.next("finished"));
+    await this.playOrEnd(this.queue.next("finished"), item);
   }
 
   private afterQueueChange(): void {

@@ -7,6 +7,7 @@ import { FileChatTraceStore } from "../infrastructure/persistence/file-chat-trac
 import { LavalinkPlayerGateway } from "../infrastructure/lavalink/lavalink-player-gateway.js";
 import { MediaServiceClient } from "../infrastructure/media-service/media-service-client.js";
 import { NativeMusicGateway } from "../infrastructure/native-music/native-music-gateway.js";
+import { SyncedLyricsResolver } from "../infrastructure/lyrics/synced-lyrics-resolver.js";
 import type { MusicPlayerGateway } from "../application/music/music-player-gateway.js";
 import { MusicEventBus } from "../application/music/music-event-bus.js";
 import { ControlChannelService } from "../application/control-panel/control-channel-service.js";
@@ -50,6 +51,7 @@ const musicPlayerGateway: MusicPlayerGateway = configuration.music?.backend === 
     logger.child({ component: "native-music" }),
     musicEventBus,
     guildConfigurationProvider,
+    { lyricsResolver: new SyncedLyricsResolver(logger.child({ component: "lyrics" }), persistence.lyricsCacheStore) },
   )
   : new LavalinkPlayerGateway(
     discordClient,
