@@ -22,7 +22,7 @@ type fakeYtDlp struct {
 	err      error
 }
 
-func (f *fakeYtDlp) Resolve(_ context.Context, target string, limit int) (ytdlp.Result, error) {
+func (f *fakeYtDlp) Resolve(_ context.Context, target string, limit int, _ bool) (ytdlp.Result, error) {
 	f.resolves.Add(1)
 	time.Sleep(10 * time.Millisecond)
 	if f.err != nil {

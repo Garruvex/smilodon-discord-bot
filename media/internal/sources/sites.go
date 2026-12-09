@@ -18,10 +18,13 @@ type site struct {
 	urlFor       func(id string, playlist bool) string
 	searchPrefix string
 	cacheable    bool
+	flatLists    bool
 }
 
 func (s *site) ID() string      { return s.id }
 func (s *site) Cacheable() bool { return s.cacheable }
+
+func (s *site) FlatPlaylists() bool { return s.flatLists }
 
 func (s *site) ValidID(id string) bool {
 	return s.idPattern.MatchString(id) || (s.listPattern != nil && s.listPattern.MatchString(id))
@@ -96,7 +99,7 @@ func Sites() []PlayableSource {
 	return []PlayableSource{
 		wrap(&site{
 			id: "youtube", hosts: []string{"youtube.com", "youtu.be"},
-			idPattern: youtubeID, listPattern: youtubeList, searchPrefix: "ytsearch", cacheable: true,
+			idPattern: youtubeID, listPattern: youtubeList, searchPrefix: "ytsearch", cacheable: true, flatLists: true,
 			accept: func(u *url.URL) (string, bool, bool) {
 				parts := segments(u)
 				query := u.Query()
@@ -118,6 +121,11 @@ func Sites() []PlayableSource {
 			},
 			urlFor: func(id string, playlist bool) string {
 				if playlist {
+					// A mix (RD + its seed video) isn't viewable as
+					// playlist?list=; YouTube only serves it from the watch page.
+					if seed, ok := strings.CutPrefix(id, "RD"); ok && youtubeID.MatchString(seed) {
+						return "https://www.youtube.com/watch?v=" + seed + "&list=" + id
+					}
 					return "https://www.youtube.com/playlist?list=" + id
 				}
 				return "https://www.youtube.com/watch?v=" + id

@@ -32,7 +32,7 @@ func refuse(code api.RefusalCode, message string) error { return &Refusal{code, 
 
 // YtDlp is the part of ytdlp.Client this package uses.
 type YtDlp interface {
-	Resolve(ctx context.Context, target string, playlistLimit int) (ytdlp.Result, error)
+	Resolve(ctx context.Context, target string, playlistLimit int, flat bool) (ytdlp.Result, error)
 	Search(ctx context.Context, prefix, text string, limit int) ([]ytdlp.Media, error)
 }
 
@@ -104,7 +104,7 @@ func (s *Service) MediaAndSource(ctx context.Context, ref string, fresh bool) (y
 		// up (a skip) mustn't cancel it for the others.
 		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		result, err := s.YtDlp.Resolve(shared, source.URLFor(target.ID, false), 0)
+		result, err := s.YtDlp.Resolve(shared, source.URLFor(target.ID, false), 0, false)
 		if err != nil {
 			return nil, toRefusal(err)
 		}
@@ -172,7 +172,8 @@ func (s *Service) Resolve(ctx context.Context, query string) (api.ResolveRespons
 	if route.Target.Playlist {
 		limit = s.PlaylistLimit
 	}
-	result, err := s.YtDlp.Resolve(ctx, source.URLFor(route.Target.ID, route.Target.Playlist), limit)
+	result, err := s.YtDlp.Resolve(ctx, source.URLFor(route.Target.ID, route.Target.Playlist), limit,
+		route.Target.Playlist && source.FlatPlaylists())
 	if err != nil {
 		return api.ResolveResponse{}, toRefusal(err)
 	}

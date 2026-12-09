@@ -11,15 +11,21 @@ FROM alpine:3.22 AS runtime
 # yt-dlp is pinned and checksum-verified. To update it, change both values
 # from the release's SHA2-256SUMS (plan §4.7).
 ARG YT_DLP_VERSION=2026.12.06
-ARG YT_DLP_SHA256=de21a46c4d117fcf3f5385772a25e906923718a0d9540a5826abb8c77eeead80
+ARG YT_DLP_SHA256=47d718f9d9fc6448fd686ff525ae6f1deb82a9fea66b02bd969ea6c831fb037d
 ARG BUILD_SHA=unknown
 LABEL org.opencontainers.image.revision=${BUILD_SHA}
 # ffmpeg includes libopus; quickjs is the JavaScript runtime yt-dlp needs
-# for YouTube's player challenges.
+# for YouTube's player challenges. yt-dlp is the one-directory build
+# (yt-dlp_musllinux.zip), unpacked here: the one-file build unpacks itself
+# into /tmp on every run, which this read-only, noexec container refuses.
 RUN apk add --no-cache ffmpeg quickjs ca-certificates \
-  && wget -qO /usr/local/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_VERSION}/yt-dlp_musllinux" \
-  && echo "${YT_DLP_SHA256}  /usr/local/bin/yt-dlp" | sha256sum -c - \
-  && chmod 0555 /usr/local/bin/yt-dlp \
+  && wget -qO /tmp/yt-dlp.zip "https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_VERSION}/yt-dlp_musllinux.zip" \
+  && echo "${YT_DLP_SHA256}  /tmp/yt-dlp.zip" | sha256sum -c - \
+  && mkdir -p /opt/yt-dlp && unzip -q /tmp/yt-dlp.zip -d /opt/yt-dlp && rm /tmp/yt-dlp.zip \
+  && entry="$(find /opt/yt-dlp -maxdepth 2 -type f -name 'yt-dlp*' ! -name '*.so*' | head -n1)" \
+  && test -n "$entry" && chmod -R a+rX,go-w /opt/yt-dlp && chmod 0555 "$entry" \
+  && ln -s "$entry" /usr/local/bin/yt-dlp \
+  && /usr/local/bin/yt-dlp --version \
   && adduser -D -H -u 10001 media
 COPY --from=build /out/media /usr/local/bin/media
 ENV MUSIC_CACHE_DIR=/cache/audio \

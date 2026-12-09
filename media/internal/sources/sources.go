@@ -43,6 +43,11 @@ type PlayableSource interface {
 	// Cacheable reports whether items are worth buffering whole (long DJ
 	// mixes and signed links aren't).
 	Cacheable() bool
+	// FlatPlaylists reports whether a playlist can be listed without
+	// extracting each entry: true where flat entries still carry each
+	// item's own page (YouTube), false where they don't (SoundCloud gives
+	// API URLs).
+	FlatPlaylists() bool
 }
 
 // Searcher is a playable source that can search by text.

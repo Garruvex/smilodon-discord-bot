@@ -72,6 +72,26 @@ func TestRoutePlayableLinks(t *testing.T) {
 	}
 }
 
+func TestYouTubeMixURL(t *testing.T) {
+	r := registry(t, all)
+	for ref, want := range map[string]string{
+		"youtube:list:RDdQw4w9WgXcQ":                      "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ",
+		"youtube:list:PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI": "https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI",
+	} {
+		s, target, err := r.ParseRef(ref)
+		if err != nil {
+			t.Fatalf("%s: %v", ref, err)
+		}
+		if got := s.URLFor(target.ID, target.Playlist); got != want {
+			t.Errorf("%s: URLFor %q, want %q", ref, got, want)
+		}
+	}
+	// The autoqueue's mix link routes to that same playlist ref.
+	if got := r.Route("https://www.youtube.com/playlist?list=RDdQw4w9WgXcQ").Target.Ref(); got != "youtube:list:RDdQw4w9WgXcQ" {
+		t.Errorf("mix link ref %q", got)
+	}
+}
+
 func TestRouteRefusals(t *testing.T) {
 	r := registry(t, all)
 	refused := []string{

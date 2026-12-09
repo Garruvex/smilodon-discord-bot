@@ -117,9 +117,11 @@ func lastLine(text string) string {
 	return lines[len(lines)-1]
 }
 
-// Resolve dumps target (a canonical URL) with its stream URL.
-func (c *Client) Resolve(ctx context.Context, target string, playlistLimit int) (Result, error) {
-	out, err := c.run(ctx, ResolveArgs(target, playlistLimit, false, c.ExtraArgs))
+// Resolve dumps target (a canonical URL) with its stream URL. flat lists a
+// playlist's entries without extracting each (each is resolved when it
+// plays; a YouTube mix of 100 full extractions runs past the timeout).
+func (c *Client) Resolve(ctx context.Context, target string, playlistLimit int, flat bool) (Result, error) {
+	out, err := c.run(ctx, ResolveArgs(target, playlistLimit, flat, c.ExtraArgs))
 	if err != nil {
 		return Result{}, err
 	}
