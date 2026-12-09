@@ -29,7 +29,7 @@ const interaction = z.enum(chatInteractions);
 // Traces persisted before the single interaction vocabulary used these route names.
 const legacyInteraction: Readonly<Record<string, string>> = { direct: "direct_mention", ambient: "name_address", continuation: "implicit_followup", spontaneous: "group_conversation" };
 export const decisionValidationFields: readonly string[] = ["root", "item", "addressing", "motivation", "recipientEvidence", "recipientConfidence", "targetConfidence", "contribution", "opening", "boundary", "target", "confidence", "reaction", "thoughts", "text", "adds", "label", "sourceMessageId", "recipientId", "relationship", "intent", "action", "targetKey", "referent", "linkKey"];
-export const eligibilityReason = z.enum(["context_opt_out", "not_guild", "chat_disabled", "needs_conversation_context", "background_scope_denied", "passive_scope_denied", "passive_access_denied", "game_channel", "continuation_disabled", "spontaneous_disabled", "spontaneous_not_selected", "observation_not_selected", "history_disabled", "memory_disabled", "context_channel_disabled", "member_unavailable", "restricted_role", "missing_chat_role", "history_reactions_disabled", "ambient_disabled", "reaction_disabled", "utility_or_unknown_bot_output", "channel_denied", "access_denied", "utility_interaction", "cyclic_reply_chain", "unknown_bot_output", "utility_reply", "cross_channel_reply", "unresolved_reply_origin", "reply_depth_limit", "unverifiable_bot_context", "origin_lookup_failed", "source_forgotten", "forget_policy_unavailable"]);
+export const eligibilityReason = z.enum(["context_opt_out", "not_guild", "chat_disabled", "needs_conversation_context", "background_scope_denied", "passive_scope_denied", "passive_access_denied", "game_channel", "continuation_disabled", "spontaneous_disabled", "spontaneous_not_selected", "observation_not_selected", "history_disabled", "memory_disabled", "context_channel_disabled", "member_unavailable", "restricted_role", "missing_chat_role", "history_reactions_disabled", "optional_reactions_disabled", "ambient_disabled", "reaction_disabled", "utility_or_unknown_bot_output", "channel_denied", "access_denied", "utility_interaction", "cyclic_reply_chain", "unknown_bot_output", "utility_reply", "cross_channel_reply", "unresolved_reply_origin", "reply_depth_limit", "unverifiable_bot_context", "origin_lookup_failed", "source_forgotten", "forget_policy_unavailable"]);
 
 export const failureCategory = z.enum([
   "timeout", "http_error", "rate_limited", "invalid_json", "schema_mismatch",
@@ -51,11 +51,15 @@ const eventSchema = z.discriminatedUnion("event", [
       "character_profile_changed", "grounded_continuation_expired", "persona_changed", "target_preferences_changed", "character_memory_changed"]) }),
   z.object({ event: z.literal("context.guard.work"), phase: z.enum(["assembly", "sessions", "memory", "assets", "relations", "identities", "validation"]), status: z.enum(["completed", "deadline", "failed"]), durationMs: duration }),
   z.object({ event: z.literal("chat.access.refreshed"), cachedReason: z.enum(["member_unavailable", "restricted_role", "channel_denied", "missing_chat_role"]), currentReason: z.enum(["allowed", "member_unavailable", "restricted_role", "channel_denied", "missing_chat_role"]) }),
-  z.object({ event: z.literal("chat.delivery.bookkeeping_failed"), stage: z.enum(["proof", "origin"]), failure: failureCategory, httpStatus: z.number().int().min(100).max(599).optional() }),
+  z.object({ event: z.literal("chat.delivery.bookkeeping_failed"), stage: z.enum(["proof", "origin", "graph"]), failure: failureCategory, httpStatus: z.number().int().min(100).max(599).optional() }),
   z.object({ event: z.literal("context.guard.validation"), status: z.enum(["current", "changed", "deadline", "bounded"]), reads: count, mode: z.enum(["full", "snapshot", "effect"]).optional() }),
   z.object({ event: z.literal("context.guard.coverage"), replyChain: count, replyOverflow: count.optional(), replyBounded: z.boolean(), burst: count, eligibleReactors: count, omittedReactors: count, requested: count, fetched: count, examined: count, duplicates: count, unverifiedBot: count, invalidatedDerived: count,
     selectedIds: z.array(identifier).max(128), oldestTimestampMs: duration.nullable(), newestTimestampMs: duration.nullable(), eligible: count, selected: count, pages: count, targetedPages: count,
-    omitted: count, truncated: count, sourceReads: count, status: z.enum(["filled", "end", "scan_cap", "deadline", "fetch_failed", "source_ineligible", "ineligible_reaction", "no_progress"]) }),
+    omitted: count, truncated: count, sourceReads: count, anchor: count.optional(), anchorMatch: z.enum(["none", "window", "beyond"]).optional(),
+    status: z.enum(["filled", "end", "scan_cap", "deadline", "fetch_failed", "source_ineligible", "ineligible_reaction", "no_progress"]) }),
+  z.object({ event: z.literal("provenance.admission.decided"), kind: z.enum(["reply_part", "session", "claim", "alias", "relation", "character_state"]),
+    candidates: count, admitted: count, missing: count, rejected: count, reasons: z.array(z.enum(["missing", "unpublished", "revoked", "audience", "budget", "stale"])).max(6) }),
+  z.object({ event: z.literal("memory.recall.completed"), fetched: count, bounded: count, rejectedByAuthorization: count, missedByRanking: count, budgeted: count, retained: count, durationMs: duration }),
   z.object({ event: z.literal("context.guard.sources"), sessions: count, memories: count.optional(), relations: count.optional(), actors: count.optional(), images: count.optional(), configurations: count.optional(), unavailable: z.array(z.enum(["legacy_derived", "memory", "summaries", "learned_character", "images", "context_tools", "profile_fields"])) }),
   z.object({ event: z.literal("chat.capabilities.resolved"), webSearchConfigured: z.enum(["off", "auto"]), webSearchEffective: z.enum(["off", "auto"]),
     nativeWebSearchSupported: z.boolean(), shadow: z.boolean(), recovery: z.boolean() }),
@@ -83,7 +87,7 @@ const eventSchema = z.discriminatedUnion("event", [
   z.object({ event: z.literal("chat.route.matched"), behaviorId: identifier }),
   z.object({ event: z.literal("chat.route.skipped"), behaviorId: identifier, reason: z.enum(["not_guild", "chat_disabled", "duplicate", "game_channel", "access_denied", "access_unavailable", "provider_unconfigured", "unresolved_reply_origin"]), accessReason: z.enum(["member_unavailable", "restricted_role", "channel_denied", "missing_chat_role"]).optional(), memberRefresh: z.enum(["current", "unavailable"]).optional() }),
   z.object({ event: z.literal("chat.dispatch.completed"), result: z.enum(["continue", "handled", "stop_propagation", "failed"]), behaviorId: identifier.optional(), stage: z.enum(["matches", "execute"]).optional(), durationMs: duration, failure: failureCategory.optional() }),
-  z.object({ event: z.literal("context.eligibility.denied"), sourceMessageId: identifier, purpose: z.enum([...chatInteractions, "observation", "background_observation", "history_reaction", "history", "guarded_current"]), reason: eligibilityReason }),
+  z.object({ event: z.literal("context.eligibility.denied"), sourceMessageId: identifier, purpose: z.enum([...chatInteractions, "observation", "background_observation", "history_reaction", "optional_reaction", "history", "guarded_current"]), reason: eligibilityReason }),
   z.object({ event: z.literal("context.source.selected"), source: z.enum(["reply_chain", "channel_history"]), fetched: count, selected: count, omitted: count, status: z.enum(["complete", "ineligible", "fetch_failed", "bounded"]), chars: count }),
   z.object({ event: z.literal("context.selection.completed"), fetchedHistory: count, episodeCandidates: count, burstCandidates: count, merged: count, selected: count, replyChain: count, chars: count }),
   z.object({ event: z.literal("context.decision.coverage"), available: count, selected: count, required: count, omittedRequired: count }),
@@ -106,7 +110,8 @@ const eventSchema = z.discriminatedUnion("event", [
   z.object({ event: z.literal("chat.candidate.changed"), candidateId: identifier, action: z.enum(["buffered", "coalesced", "scheduled", "submitted", "cancelled", "expired"]), reason: z.enum(["accepted", "cooldown", "ready", "changed", "capacity", "ineligible", "deadline"]), messages: count, delayMs: duration }),
   z.object({ event: z.literal("chat.admission.buffered"), interaction, reason: z.enum(["batch_threshold", "pause_or_cooldown", "continuation_candidate", "submitted", "invalidated"]), messages: count, delayMs: duration }),
   z.object({ event: z.literal("chat.turn.skipped"), reason: z.enum(["decision_unavailable", "duplicate_ping"]) }),
-  z.object({ event: z.literal("chat.output.suppressed"), reason: z.enum(["execution_ineligible", "privacy_changed", "shadow", "opportunity_expired", "context_changed", "delivery_cancelled", "output_capacity"]) }),
+  z.object({ event: z.literal("chat.output.suppressed"), reason: z.enum(["execution_ineligible", "privacy_changed", "shadow", "opportunity_expired", "context_changed", "delivery_cancelled", "output_capacity", "addressed_turn_suppressed"]),
+    site: z.string().regex(/^[\w.-]{1,80}:\d{1,6}$/u).optional() }),
   z.object({ event: z.literal("chat.queue.changed"), jobId: identifier, action: z.enum(["enqueued", "admitted", "skipped", "cancelled", "completed", "failed"]),
     reason: z.enum(["accepted", "scheduler_closed", "replaced_by_optional", "preempted_by_direct", "channel_queue_full", "global_queue_full", "evaluation_cooldown", "evaluation_budget", "expired", "shutdown", "executed", "operation_failed", "operation_suppressed"]),
     optional: z.boolean(), queueDepth: count, waitMs: duration, failure: failureCategory.optional() }),
@@ -194,6 +199,16 @@ export function bindDiagnosticTask<Args extends unknown[], T>(task: (...args: Ar
 
 export function diagnosticElapsed(start: number): number {
   return Math.max(0, performance.now() - start);
+}
+
+// The source file and line that threw a suppression, e.g. "memory-context-guard.ts:22".
+export function suppressionSite(error: unknown): string | undefined {
+  const stack = error instanceof Error ? error.stack ?? "" : "";
+  for (const line of stack.split("\n").slice(1)) {
+    const match = /[\\/]([\w.-]{1,80}\.[jt]s):(\d{1,6}):\d+\)?$/u.exec(line.trim());
+    if (match && match[1] !== "message-origin-store.js" && match[1] !== "message-origin-store.ts") return `${match[1]}:${match[2]}`;
+  }
+  return undefined;
 }
 
 export function emitChatDiagnostic(logger: DiagnosticLogger | null, event: ChatDiagnosticEvent): void {

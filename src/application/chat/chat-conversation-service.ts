@@ -5,7 +5,7 @@ import { repairConversationRequest } from "../context/approved-conversation-requ
 import { authorizeConversationEffects } from "./conversation-effects.js";
 import type { ConversationTurnPlan } from "./conversation-turn-plan.js";
 import { assertTurnActive, withTurnAbort } from "./turn-work-budget.js";
-import type { GuardedContextPort } from "./guarded-conversation-context.js";
+import type { GuardedContextPort, PriorAnswerAnchorMode } from "./guarded-conversation-context.js";
 import type { Logger } from "pino";
 import { performance } from "node:perf_hooks";
 import { currentDiagnosticTraceSequence, diagnosticElapsed, diagnosticStore, emitChatDiagnostic, safeFailure, withDiagnosticScope } from "../diagnostics/chat-diagnostics.js";
@@ -52,7 +52,7 @@ export interface ChatConversationInput
   resolveMemoryMode?: () => ChannelMemoryMode;
   shouldDeliver?: () => boolean;
   guardedContextPort?: GuardedContextPort;
-  guardedContextPolicy?: { count: number; budget: number; minReactors?: number };
+  guardedContextPolicy?: { count: number; budget: number; minReactors?: number; priorAnswerAnchor?: PriorAnswerAnchorMode };
   afterDecision?: (response: ChatResponse) => Promise<void>;
   shadowMode?: boolean;
   // Per-guild opt-in (profile.chat.toolCallingEnabled) — whether the
@@ -275,7 +275,8 @@ export class ChatConversationService {
         }, plan.deadlineMs);
         const planned: PlannedChatConversationInput = { ...input, turnPlan: plan,
           ...(plan.context === "guarded_text" ? { guardedContextPolicy: { ...plan.contextPolicy,
-            ...(input.guardedContextPolicy?.minReactors === undefined ? {} : { minReactors: input.guardedContextPolicy.minReactors }) } } : {}) };
+            ...(input.guardedContextPolicy?.minReactors === undefined ? {} : { minReactors: input.guardedContextPolicy.minReactors }),
+            ...(input.guardedContextPolicy?.priorAnswerAnchor === undefined ? {} : { priorAnswerAnchor: input.guardedContextPolicy.priorAnswerAnchor }) } } : {}) };
         const activeInput: PlannedChatConversationInput = { ...planned, turnSignal: controller.signal, turnDeadlineAt: Date.now() + plan.deadlineMs,
           canExecute: async (): Promise<boolean> => { assertTurnActive(controller.signal); const allowed = await withTurnAbort(controller.signal, () => input.canExecute?.() ?? Promise.resolve(true)); assertTurnActive(controller.signal); return allowed; },
           shouldDeliver: (): boolean => !controller.signal.aborted && (!input.shouldDeliver || input.shouldDeliver()) };
@@ -369,15 +370,16 @@ export class ChatConversationService {
         });
       };
       const repliesEnabled = input.optionalRepliesEnabled !== false;
+      const reactionsAllowed = isOptionalInteraction(input.interaction) ? input.optionalReactionsEnabled !== false : input.historyReactionsEnabled === true;
       const contextualAvailability = isOptionalInteraction(input.interaction) ? {
-        continuation: { text: repliesEnabled && this.scheduler.outputAvailable(key, "text", { ...limits, continuation: true }), reaction: input.historyReactionsEnabled === true && this.scheduler.outputAvailable(key, "reaction", limits) },
-        spontaneous: { text: repliesEnabled && this.scheduler.outputAvailable(key, "text", { ...limits, continuation: false }), reaction: input.historyReactionsEnabled === true && this.scheduler.outputAvailable(key, "reaction", limits) },
+        continuation: { text: repliesEnabled && this.scheduler.outputAvailable(key, "text", { ...limits, continuation: true }), reaction: reactionsAllowed && this.scheduler.outputAvailable(key, "reaction", limits) },
+        spontaneous: { text: repliesEnabled && this.scheduler.outputAvailable(key, "text", { ...limits, continuation: false }), reaction: reactionsAllowed && this.scheduler.outputAvailable(key, "reaction", limits) },
       } : null;
       const response = await runTurn({ ...input,
         ...(contextualAvailability ? { contextualActionAvailability: contextualAvailability } : {}),
         ...(!isExplicitInteraction(input.interaction) ? { optionalActionsAvailable: {
           text: contextualAvailability ? contextualAvailability.continuation.text || contextualAvailability.spontaneous.text : repliesEnabled && this.scheduler.outputAvailable(key, "text", limits),
-          reaction: input.historyReactionsEnabled === true && this.scheduler.outputAvailable(key, "reaction", limits),
+          reaction: reactionsAllowed && this.scheduler.outputAvailable(key, "reaction", limits),
         } } : {}),
         canExecute: async () => !input.canExecute || await input.canExecute(),
       }, async (result) => {

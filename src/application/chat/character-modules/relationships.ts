@@ -22,8 +22,10 @@ export class RelationshipsModule implements CharacterModule {
     const sources = (isGuardedContext(turn.request.contextLease) ? await turn.request.contextLease.memories(candidates, true, turn.now) : candidates)
       .filter((memory) => memory.subjectType === "member");
     // Each note has one source: new evidence must not refresh unrelated parts.
-    for (const scope of sources.slice(0, 10)) {
-      if (!await this.services.memory.sourceEligible(scope, this.services.profile(turn), this.services.query(turn)) || !this.services.ready(turn, "relationships")) continue;
+    const notes = sources.slice(0, 10);
+    const eligible = await this.services.memory.eligible(notes, this.services.profile(turn), this.services.query(turn));
+    for (const scope of notes) {
+      if (!eligible.has(scope.id) || !this.services.ready(turn, "relationships")) continue;
       const text = scope.statement;
       if (/annoying|stupid|idiot|煩人|討厭的人|笨蛋|うざい|愚か/iu.test(text)) continue;
       await this.services.memory.write(this.services.profile(turn), turn.request.channelId, "relationships", { ...this.services.base(turn, `relationship.${hash(scope.id).slice(0, 12)}`, text),

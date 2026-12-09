@@ -9,6 +9,7 @@ import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.
 import { GuardedBackgroundContext } from "../../src/application/context/guarded-background-context.js";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { memoryClaimProof } from "../../src/application/memory/memory-claim-provenance.js";
+import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import type { MemoryIngestInput } from "../../src/application/memory/memory.js";
 
@@ -26,6 +27,7 @@ async function setup(shared = true): Promise<{ engine: DefaultMemoryEngine; cont
   const context = await GuardedBackgroundContext.open("summary", [source], { readBatch: vi.fn(), validateBatch: () => Promise.resolve(eligible) }, () => true);
   const fixture = guardedFixture(guardedEvent("current", 3000, "Which fruit do I like?"));
   fixture.add(guardedEvent(source.id, source.createdAt, source.content));
+  fixtureGraph(fixture, { engine });
   return { engine, context, fixture, deny: (): void => { eligible = false; } };
 }
 
@@ -41,14 +43,15 @@ describe("durable guarded memory claims", () => {
     const lease = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 12000, burstIds: [] });
     const recalled = await engine.recall({ guildId: "guild", channelId: "channel", userId: "alice", message: "apples", recentHistory: [], subjectIds: ["alice"], now: 4000, context: lease });
     expect(recalled.memories.map((memory) => memory.statement)).toEqual(["likes green apples"]);
-    expect(lease.provenance("answer")?.dependencies.map((dependency) => dependency.messageId)).toContain("original");
-    fixture.denied.add("original"); expect(await lease.validate()).toBe(false);
+    // The claim is one graph input; its source is in the reply's lineage, not its proof.
+    expect(lease.lineageMessageIds).toContain("original");
+    fixture.denied.add("original"); expect(await lease.validate("effect")).toBe(false);
   });
 
-  it.each(["edited", "deleted", "revoked", "legacy", "different_audience"] as const)("excludes a claim whose evidence is %s", async (scenario) => {
+  // An edit is not a revocation: only an observed delete, a forget or an opt-out is.
+  it.each(["deleted", "revoked", "legacy", "different_audience"] as const)("excludes a claim whose evidence is %s", async (scenario) => {
     const { engine, context, fixture } = await setup();
     await engine.ingest(fixtureMemoryIngest({ ...base, ...(scenario === "legacy" ? {} : { context }) }));
-    if (scenario === "edited") fixture.sources.get("original")!.event.content = "I dislike apples";
     if (scenario === "deleted") fixture.sources.delete("original");
     if (scenario === "revoked") fixture.denied.add("original");
     if (scenario === "different_audience") { fixture.port.channelId = "other"; fixture.sources.get("current")!.event.channelId = "other"; }
@@ -67,14 +70,39 @@ describe("durable guarded memory claims", () => {
     expect(await privateLease.memories([row])).toHaveLength(1);
   });
 
-  it("prefetches claim dependencies in one batch before verifying them", async () => {
+  it("never fetches a claim's sources, and admits a copy the graph does not have no more than any other", async () => {
     const { engine, context, fixture } = await setup(false);
     const row = (await engine.ingest(fixtureMemoryIngest({ ...base, context }))).ingested[0]!;
     fixture.port.audienceUserId = "alice";
     const prepare = vi.fn((_ids: readonly string[]) => Promise.resolve()); fixture.port.prepareValidation = prepare;
     const lease = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 12000, burstIds: [] }); prepare.mockClear();
-    expect(await lease.memories([row, { ...row, id: "copy" }])).toHaveLength(2);
-    expect(prepare).toHaveBeenCalledWith(["original"], expect.anything());
+    vi.mocked(fixture.port.read).mockClear();
+    expect((await lease.memories([row, { ...row, id: "copy" }])).map((memory) => memory.id)).toEqual([row.id]);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(fixture.port.read).not.toHaveBeenCalledWith("original", expect.anything());
+  });
+
+  it("with a persistence check, confirms cited sources without fetching them and keeps them in the reply's lineage", async () => {
+    const { engine, context, fixture } = await setup(false);
+    const row = (await engine.ingest(fixtureMemoryIngest({ ...base, context }))).ingested[0]!;
+    fixture.port.audienceUserId = "alice";
+    const forgotten = new Set<string>();
+    const allowed = vi.fn((sources: readonly { messageId: string }[]) => Promise.resolve(sources.map((item) => !forgotten.has(item.messageId))));
+    fixture.port.sourcesAllowed = allowed;
+    // The source message is gone from Discord, which no longer matters.
+    fixture.sources.delete("original");
+    const lease = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 12000, burstIds: [] });
+    vi.mocked(fixture.port.read).mockClear();
+    expect(await lease.memories([row], true)).toHaveLength(1);
+    expect(fixture.port.read).not.toHaveBeenCalledWith("original", expect.anything());
+    expect(allowed).toHaveBeenCalledWith([expect.objectContaining({ messageId: "original", authorId: "alice" })], expect.anything());
+    expect(lease.lineageMessageIds).toEqual(expect.arrayContaining(["current", "original"]));
+    expect(lease.hasForgottenSource((userId) => userId === "alice" ? 1000 : undefined)).toBe(true);
+    expect(await lease.validate("effect")).toBe(true);
+    forgotten.add("original");
+    expect(await lease.validate("effect")).toBe(false);
+    const later = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 12000, burstIds: [] });
+    expect(await later.memories([row])).toEqual([]);
   });
 
   it("never writes a claim from a revoked background snapshot", async () => {

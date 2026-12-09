@@ -1,7 +1,8 @@
+import { hashContent } from "../../application/assets/content-hash.js";
 import { hasLegacyRelationshipExpiry } from "./memory-repository-shared.js";
 import { randomUUID } from "node:crypto";
 import { memoryClaimProof } from "../../application/memory/memory-claim-provenance.js";
-import { memoryRelationProof } from "../../application/memory/memory-relation-provenance.js";
+import { memoryRelationPayload, memoryRelationProof } from "../../application/memory/memory-relation-provenance.js";
 import type { ChannelMemoryMode } from "../../application/memory/memory-channel-policy.js";
 import { aliasQueryTokens, observedSubjectNames } from "../../application/memory/observed-subject-names.js";
 
@@ -27,6 +28,7 @@ import type {
   PromoteCandidateCommand,
   RecallCandidates,
   RelatedSubject,
+  StoredRelationProof,
   RelatedSubjectsQuery,
   RelationCreateInput,
   RepositoryIngestInput,
@@ -69,9 +71,13 @@ function identityLockKey(identity: MemoryIdentity): string {
   ].join("\u0001");
 }
 
+function toRelationProof(row: typeof schema.memoryRelations.$inferSelect): StoredRelationProof {
+  return { id: row.id, guildId: row.guildId, channelId: row.channelId ?? null, createdAt: row.createdAt.getTime(), payload: memoryRelationPayload(row), contextProvenance: row.contextProvenance ?? null };
+}
+
 function toMemory(row: typeof schema.memories.$inferSelect): Memory {
   return {
-    ...(memoryClaimProof(row.contextProvenance, row) ? { contextProvenance: memoryClaimProof(row.contextProvenance, row) } : {}),
+    ...(memoryClaimProof(row.contextProvenance, row, "graph") ? { contextProvenance: memoryClaimProof(row.contextProvenance, row, "graph") } : {}),
     id: row.id,
     guildId: row.guildId,
     moduleId: row.moduleId,
@@ -182,7 +188,8 @@ export class PostgresMemoryRepository implements MemoryRepository {
   public async recordForgetCutoff(input: { guildId: string; subjectId: string; topic: string; slot: string; scopeKey: string; cutoff: number }): Promise<void> {
     await this.database.insert(schema.memoryForgetCutoffs).values({ ...input, cutoff: new Date(input.cutoff) }).onConflictDoUpdate({
       target: [schema.memoryForgetCutoffs.guildId, schema.memoryForgetCutoffs.subjectId, schema.memoryForgetCutoffs.topic, schema.memoryForgetCutoffs.slot, schema.memoryForgetCutoffs.scopeKey],
-      set: { cutoff: new Date(input.cutoff) },
+      // A cutoff only moves forward, so a late write with an older cutoff cannot revive forgotten sources.
+      set: { cutoff: sql`greatest(${schema.memoryForgetCutoffs.cutoff}, excluded.cutoff)` },
     });
   }
 
@@ -252,7 +259,7 @@ export class PostgresMemoryRepository implements MemoryRepository {
       if (existing && !isRevision) {
         const updated = await transaction.update(schema.memories).set({
           statement: input.statement,
-          contextProvenance: memoryClaimProof(input.contextProvenance, input) ?? memoryClaimProof(existing.contextProvenance, input),
+          contextProvenance: memoryClaimProof(input.contextProvenance, input, "graph") ?? memoryClaimProof(existing.contextProvenance, input, "graph"),
           structuredValue: retainCallbackMetadata(existing.structuredValue, input.structuredValue ?? null, false, input.now),
           // See SqliteMemoryRepository.ingest — a restatement never lowers
           // importance.
@@ -287,7 +294,7 @@ export class PostgresMemoryRepository implements MemoryRepository {
           topic: input.topic,
           slot: input.slot,
           statement: input.statement,
-          contextProvenance: memoryClaimProof(input.contextProvenance, input),
+          contextProvenance: memoryClaimProof(input.contextProvenance, input, "graph"),
           structuredValue: retainCallbackMetadata(existing?.structuredValue, input.structuredValue ?? null, isRevision, input.now),
           status: input.status,
           source: input.source,
@@ -492,6 +499,29 @@ export class PostgresMemoryRepository implements MemoryRepository {
   // See SqliteMemoryRepository.forget — same semantics (memoryId removes the
   // whole supersede chain; bulk forget also clears relations about the
   // subject and the asserter's provenance).
+  public async forgetRelations(input: { guildId: string; channelId: string; payloadHashes: readonly string[] }): Promise<number> {
+    const hashes = new Set(input.payloadHashes); if (!hashes.size) return 0;
+    const rows = await this.database.select().from(schema.memoryRelations)
+      .where(and(eq(schema.memoryRelations.guildId, input.guildId), eq(schema.memoryRelations.channelId, input.channelId)));
+    const ids = rows.filter((row) => { const payload = memoryRelationPayload(row); return payload !== null && hashes.has(hashContent(payload)); }).map((row) => row.id);
+    if (!ids.length) return 0;
+    return (await this.database.delete(schema.memoryRelations).where(and(eq(schema.memoryRelations.guildId, input.guildId), inArray(schema.memoryRelations.id, ids))).returning({ id: schema.memoryRelations.id })).length;
+  }
+
+  public async forgetCitingMessages(input: { guildId: string; channelId: string; messageIds: readonly string[] }): Promise<number> {
+    const ids = [...new Set(input.messageIds)];
+    if (!ids.length) return 0;
+    const cites = (column: typeof schema.memories.contextProvenance | typeof schema.memoryRelations.contextProvenance): ReturnType<typeof sql> =>
+      sql`exists (select 1 from jsonb_array_elements(case when jsonb_typeof(${column}->'dependencies') = 'array' then ${column}->'dependencies' else '[]'::jsonb end) as dependency(value)
+        where dependency.value->>'channelId' = ${input.channelId} and dependency.value->>'messageId' in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
+        and coalesce(dependency.value->'projection'->>'kind', '') <> 'background_text')`;
+    return this.database.transaction(async (transaction) => {
+      const memories = await transaction.delete(schema.memories).where(and(eq(schema.memories.guildId, input.guildId), cites(schema.memories.contextProvenance))).returning({ id: schema.memories.id });
+      const relations = await transaction.delete(schema.memoryRelations).where(and(eq(schema.memoryRelations.guildId, input.guildId), cites(schema.memoryRelations.contextProvenance))).returning({ id: schema.memoryRelations.id });
+      return memories.length + relations.length;
+    });
+  }
+
   public async forget(query: ForgetQuery): Promise<number> {
     return this.database.transaction(async (transaction) => {
       if (query.memoryId) {
@@ -604,7 +634,7 @@ export class PostgresMemoryRepository implements MemoryRepository {
       const stillCandidate = await transaction.select().from(schema.memories)
         .where(and(eq(schema.memories.id, target.id), eq(schema.memories.status, "candidate"))).limit(1);
       if (stillCandidate.length === 0) return null;
-      const contextProvenance = memoryClaimProof(command.contextProvenance, stillCandidate[0]!);
+      const contextProvenance = memoryClaimProof(command.contextProvenance, stillCandidate[0]!, "graph");
       if (command.contextProvenance && !contextProvenance) return null;
       const identity = identityCondition(targetMemory);
       const active = await transaction.select({ id: schema.memories.id }).from(schema.memories)
@@ -676,7 +706,7 @@ export class PostgresMemoryRepository implements MemoryRepository {
     inputs = inputs.filter((input) => input.supportingMemoryId === null || !blocked.has(input.supportingMemoryId));
     if (inputs.length === 0) return 0;
     for (const input of inputs) {
-      const proof = memoryRelationProof(input.contextProvenance, input); if (!proof) continue;
+      const proof = memoryRelationProof(input.contextProvenance, input, "graph"); if (!proof) continue;
       await this.database.update(schema.memoryRelations).set({ contextProvenance: proof, supportingMemoryId: input.supportingMemoryId }).where(and(
         eq(schema.memoryRelations.guildId, input.guildId), eq(schema.memoryRelations.fromSubjectType, input.fromSubjectType), eq(schema.memoryRelations.fromSubjectId, input.fromSubjectId),
         eq(schema.memoryRelations.toSubjectType, input.toSubjectType), eq(schema.memoryRelations.toSubjectId, input.toSubjectId),
@@ -688,7 +718,7 @@ export class PostgresMemoryRepository implements MemoryRepository {
     // ON CONFLICT DO NOTHING against memory_relations_identity — re-extracting
     // a known edge is a no-op, not a duplicate row.
     const inserted = await this.database.insert(schema.memoryRelations).values(inputs.map((input) => ({
-      channelId: input.channelId ?? null, contextProvenance: memoryRelationProof(input.contextProvenance, input),
+      channelId: input.channelId ?? null, contextProvenance: memoryRelationProof(input.contextProvenance, input, "graph"),
       id: randomUUID(),
       guildId: input.guildId,
       fromSubjectType: input.fromSubjectType,
@@ -711,6 +741,24 @@ export class PostgresMemoryRepository implements MemoryRepository {
   // visited subject, so a node already fully expanded is never re-queried.
   // Rows are ordered so results don't depend on physical row order — see
   // collectRelatedSubjects.
+  public async pageProofMemories(after: string | null, limit: number): Promise<readonly Memory[]> {
+    return (await this.database.select().from(schema.memories)
+      .where(and(isNotNull(schema.memories.contextProvenance), after === null ? undefined : gt(schema.memories.id, after)))
+      .orderBy(asc(schema.memories.id)).limit(limit)).map(toMemory);
+  }
+
+  public async pageProofRelations(after: string | null, limit: number): Promise<readonly StoredRelationProof[]> {
+    return (await this.database.select().from(schema.memoryRelations)
+      .where(and(isNotNull(schema.memoryRelations.contextProvenance), after === null ? undefined : gt(schema.memoryRelations.id, after)))
+      .orderBy(asc(schema.memoryRelations.id)).limit(limit)).map(toRelationProof);
+  }
+
+  public async findProofRelation(guildId: string, id: string): Promise<StoredRelationProof | null> {
+    const [row] = await this.database.select().from(schema.memoryRelations)
+      .where(and(eq(schema.memoryRelations.guildId, guildId), eq(schema.memoryRelations.id, id))).limit(1);
+    return row ? toRelationProof(row) : null;
+  }
+
   public async findRelatedSubjects(query: RelatedSubjectsQuery): Promise<readonly RelatedSubject[]> {
     const querySubjects = new Set(query.subjectIds);
     const visited = new Set<string>(query.subjectIds);

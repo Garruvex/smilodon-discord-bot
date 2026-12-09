@@ -31,10 +31,11 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/assets ./assets
 COPY --from=build /app/drizzle ./drizzle
-# Repo-committed starter templates (config/examples/*) read at runtime by
-# /settings chat template — see template-setting.ts. config/local (per-
-# deployment guild data, not a template) stays excluded via .dockerignore.
-COPY config ./config
+# Only the repo-committed starter templates (config/examples/*) are read at
+# runtime, by /settings chat template — see template-setting.ts. Never copy
+# all of config/: config/instances/*.env holds each bot's tokens and API keys,
+# which Compose supplies at runtime through env_file instead.
+COPY config/examples ./config/examples
 
 USER node
 CMD ["node", "dist/bootstrap/start.js"]

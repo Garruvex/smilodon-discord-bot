@@ -3,13 +3,18 @@ import { retrievalProjection } from "../context/retrieval-query.js";
 import { SocialOutputSuppressed } from "../chat/message-origin-store.js";
 import { requireApprovedMemoryIngest, requireApprovedRelationIngest } from "../context/approved-memory-ingest.js";
 import type { Logger } from "pino";
-import { safeFailure } from "../diagnostics/chat-diagnostics.js";
+import { diagnosticElapsed, emitChatDiagnostic, safeFailure } from "../diagnostics/chat-diagnostics.js";
 
 import type { MemoryConflictClassifier } from "../chat/chat-provider.js";
 import type { EmbeddingsClient } from "../chat/embeddings-client.js";
 import { authorizeClassificationClaims, authorizeRelationMembers, checkMemoryContext, memoryModelOptions, observedNamesForContext } from "./memory-context-guard.js";
 import { memoryRelationPayload } from "./memory-relation-provenance.js";
-import { memoryClaimPayload } from "./memory-claim-provenance.js";
+import { memoryClaimPayload, memoryClaimProof } from "./memory-claim-provenance.js";
+import { memoryAliasProof } from "./memory-alias-provenance.js";
+import { hashContent } from "../assets/content-hash.js";
+import type { ContextProvenance } from "../chat/context-provenance.js";
+import type { ProvenanceInput } from "../provenance/provenance-graph.js";
+import { isGuardedContext, maxClaimCandidates } from "../chat/guarded-conversation-context.js";
 import { allowsDurableWrites, resolveMemoryScope } from "./memory-channel-policy.js";
 import type { MemoryRelevanceTraceCollector } from "./memory-relevance-trace.js";
 import type {
@@ -211,7 +216,26 @@ function resolveInitialStatus(
   return "candidate";
 }
 
+// A durable artifact the engine just committed with a complete v1 proof, for the provenance graph. It
+// carries data only: how each input reached the turn, never the context that admitted it.
+export interface ObservedMemoryArtifact {
+  kind: "claim" | "alias" | "relation";
+  artifactId: string;
+  proof: ContextProvenance;
+  inputs: readonly ProvenanceInput[] | "background";
+}
+const observedInputs = (context: MemoryIngestInput["context"]): readonly ProvenanceInput[] | "background" =>
+  isGuardedContext(context) ? context.graphInputs() : "background";
+
 export class DefaultMemoryEngine implements MemoryEngine {
+  private artifactObserver: ((artifact: ObservedMemoryArtifact) => Promise<void>) | null = null;
+  public observeArtifacts(observer: (artifact: ObservedMemoryArtifact) => Promise<void>): void { this.artifactObserver = observer; }
+  // Observers only shadow what was committed; their failure is logged and never undoes or fails the write.
+  private async observe(artifacts: readonly ObservedMemoryArtifact[], guildId: string): Promise<void> {
+    if (!this.artifactObserver) return;
+    for (const artifact of artifacts) await this.artifactObserver(artifact).catch((error: unknown) =>
+      this.logger?.warn({ ...safeFailure(error), guildId }, "Provenance graph shadow write failed"));
+  }
   public constructor(
     private readonly repository: MemoryRepository,
     private readonly embeddingsClient: EmbeddingsClient | null = null,
@@ -232,7 +256,30 @@ export class DefaultMemoryEngine implements MemoryEngine {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
+  public async recallAliases(input: MemoryRecallInput): Promise<Pick<MemoryContext, "aliasCandidates" | "aliasSources">> {
+    await checkMemoryContext(input.context);
+    if (input.context) {
+      if (input.guildId !== input.context.scope.guildId || input.channelId !== input.context.scope.channelId ||
+        input.userId !== (input.context.scope.actorId ?? input.context.current.authorId)) throw new SocialOutputSuppressed();
+      input = { ...input, ...retrievalProjection(input.context, input.query) };
+    }
+    if (input.channelMode === "disabled" || input.channelMode === "session_only") return {};
+    const { aliasObservation, aliasCandidates } = await this.observeAliases(input);
+    return { ...(aliasCandidates.length ? { aliasCandidates } : {}),
+      ...("sources" in aliasObservation && aliasObservation.sources.length ? { aliasSources: aliasObservation.sources } : {}) };
+  }
+
+  private async observeAliases(input: MemoryRecallInput): Promise<{ aliasObservation: { rows: readonly { alias: string; subjectId: string }[]; incomplete: boolean; sources?: readonly Memory[] };
+    aliasCandidates: { alias: string; subjectIds: string[]; incomplete?: true }[] }> {
+    const aliasQuery = { guildId: input.guildId, channelId: input.channelId, userId: input.userId, now: input.now, message: input.message };
+    const aliasObservation = input.context ? await input.context.aliases(await this.repository.findAliasSources?.(aliasQuery) ?? [], input.message, input.now)
+      : { rows: await this.repository.findObservedAliases(aliasQuery), incomplete: false };
+    const aliasCandidates = groupObservedAliasRows(aliasObservation.rows, input.message).map((alias) => ({ ...alias, ...(aliasObservation.incomplete ? { incomplete: true as const } : {}) }));
+    return { aliasObservation, aliasCandidates };
+  }
+
   public async recall(input: MemoryRecallInput): Promise<MemoryContext> {
+    const started = performance.now();
     await checkMemoryContext(input.context);
     if (input.context) {
       if (input.guildId !== input.context.scope.guildId || input.channelId !== input.context.scope.channelId ||
@@ -240,10 +287,7 @@ export class DefaultMemoryEngine implements MemoryEngine {
       input = { ...input, ...retrievalProjection(input.context, input.query) };
     }
     if (input.channelMode === "disabled") return { memories: [], causalChains: [] };
-    const aliasQuery = { guildId: input.guildId, channelId: input.channelId, userId: input.userId, now: input.now, message: input.message };
-    const aliasObservation = input.context ? await input.context.aliases(await this.repository.findAliasSources?.(aliasQuery) ?? [], input.message, input.now)
-      : { rows: await this.repository.findObservedAliases(aliasQuery), incomplete: false };
-    const aliasCandidates = groupObservedAliasRows(aliasObservation.rows, input.message).map((alias) => ({ ...alias, ...(aliasObservation.incomplete ? { incomplete: true } : {}) }));
+    const { aliasObservation, aliasCandidates } = await this.observeAliases(input);
     const resolvedAliasIds = aliasCandidates.filter((alias) => !alias.incomplete && alias.subjectIds.length === 1).flatMap((alias) => alias.subjectIds);
     // onlySelfPrivateMemories bypasses findRecallCandidates entirely rather
     // than filtering its output: that query mixes every audience together
@@ -276,7 +320,18 @@ export class DefaultMemoryEngine implements MemoryEngine {
           prioritySubjectIds: [...input.subjectIds, ...resolvedAliasIds],
           ...(input.filterSubjectIds?.length ? { subjectIds: input.filterSubjectIds } : {}),
         });
-    if (input.context) candidates = { memories: await input.context.memories(candidates.memories, false, input.now) };
+    const fetched = candidates.memories.length;
+    if (input.context) candidates = { memories: await input.context.recallEligible(candidates.memories, input.now) };
+    // Counts only, never IDs or text. Authorization rejections and ranking misses are separate, so a
+    // recall that finds nothing shows which of the two removed the candidates.
+    const counted = (selected: number, retained: number): void => {
+      if (!input.context) return;
+      const considered = Math.min(fetched, maxClaimCandidates);
+      emitChatDiagnostic(this.logger, { event: "memory.recall.completed", fetched, bounded: fetched - considered,
+        rejectedByAuthorization: considered - candidates.memories.length, missedByRanking: candidates.memories.length - selected,
+        budgeted: selected - retained, retained, durationMs: diagnosticElapsed(started) });
+    };
+    if (candidates.memories.length === 0) counted(0, 0);
     if (candidates.memories.length === 0) return input.context ? { memories: [], ...(aliasCandidates.length ? { aliasCandidates } : {}),
       ...("sources" in aliasObservation && aliasObservation.sources.length ? { aliasSources: aliasObservation.sources } : {}),
       causalChains: (await this.expandRelatedSubjects({ ...input, subjectIds: [...input.subjectIds, ...resolvedAliasIds] })).causalChains } : { memories: [], causalChains: [] };
@@ -317,7 +372,9 @@ export class DefaultMemoryEngine implements MemoryEngine {
     const queryText = buildEmbeddingQueryText({ message: input.message, recentHistory: input.recentHistory, replyToContent: input.replyToContent });
     if (this.embeddingsClient && queryText.trim()) {
       await checkMemoryContext(input.context);
-      const queryEmbedding = await this.embeddingsClient.embed(queryText, memoryModelOptions(input.context, "recall_embedding", [queryText])).catch(() => null);
+      // Approval is built inside the promise so a refused approval also falls back to lexical recall.
+      const embeddingsClient = this.embeddingsClient;
+      const queryEmbedding = await Promise.resolve().then(() => embeddingsClient.embed(queryText, memoryModelOptions(input.context, "recall_embedding", [queryText]))).catch(() => null);
       if (queryEmbedding) {
         const withCosine = candidates.memories
           .filter((memory) => memory.embedding && memory.embedding.length === queryEmbedding.length)
@@ -357,12 +414,22 @@ export class DefaultMemoryEngine implements MemoryEngine {
       this.limits.maxSelectedChars,
       memoryPromptProjection,
     );
-    if (this.relevanceTraceCollector) {
-      const traceableMemories = this.relevanceTraceCollector.includePrivate
-        ? candidates.memories
-        : candidates.memories.filter((memory) => memory.audience !== "private");
+    const traceableMemories = this.relevanceTraceCollector?.includePrivate
+      ? candidates.memories
+      : candidates.memories.filter((memory) => memory.audience !== "private");
+    // A sample is kept only with complete lineage: a guarded turn, and a claim proof on every candidate.
+    // Summary-only citations are left out, as the delete policy keeps what they built.
+    const traceSources = this.relevanceTraceCollector && input.context && isGuardedContext(input.context) &&
+      traceableMemories.every((memory) => memoryClaimProof(memory.contextProvenance, memory)) ? [...new Map([
+        ...input.context.lineageMessageIds.map((messageId) => ({ channelId: input.channelId, messageId })),
+        ...traceableMemories.flatMap((memory) => memoryClaimProof(memory.contextProvenance, memory)!.dependencies
+          .filter((dependency) => dependency.guildId === input.guildId && dependency.projection?.kind !== "background_text")
+          .map(({ channelId, messageId }) => ({ channelId, messageId }))),
+      ].map((source) => [`${source.channelId}/${source.messageId}`, source])).values()] : null;
+    if (this.relevanceTraceCollector && traceSources) {
       const traceableIds = new Set(traceableMemories.map((memory) => memory.id));
       await this.relevanceTraceCollector.record({
+        sources: traceSources,
         guildId: input.guildId,
         channelId: input.channelId,
         message: input.message,
@@ -386,6 +453,7 @@ export class DefaultMemoryEngine implements MemoryEngine {
       });
     }
     const verified = input.context ? await input.context.memories(selected, true, input.now) : selected;
+    counted(selected.length, verified.length);
     return { memories: verified, causalChains, maxSerializedChars: this.limits.maxSelectedChars, ...(aliasCandidates.length ? { aliasCandidates } : {}),
       ...("sources" in aliasObservation && aliasObservation.sources.length ? { aliasSources: aliasObservation.sources } : {}) };
   }
@@ -510,6 +578,19 @@ export class DefaultMemoryEngine implements MemoryEngine {
     return { ingested, removed, rejected, failed };
   }
 
+  // A claim and each alias nested in it have their own proofs, so each is its own artifact. They are
+  // published as each row is written: corroboration and conflict checks that follow admit stored claims,
+  // the one just written among them, through the graph alone.
+  private async observeClaim(memory: Memory, input: MemoryIngestInput): Promise<void> {
+    if (!input.context) return;
+    const claim = memoryClaimProof(memory.contextProvenance, memory, "graph");
+    const aliases = observedSubjectNames(memory).flatMap((name) => {
+      const proof = memoryAliasProof(name.contextProvenance, memory, name.value);
+      return proof ? [{ kind: "alias" as const, artifactId: `${memory.id}/${name.value}`, proof, inputs: observedInputs(input.context) }] : [];
+    });
+    await this.observe([...(claim ? [{ kind: "claim" as const, artifactId: memory.id, proof: claim, inputs: observedInputs(input.context) }] : []), ...aliases], input.guildId);
+  }
+
   // Relation-specific ingest, separate from ingest() above — relations
   // aren't Memory rows (no statement/status/embedding lifecycle), so they
   // don't fit MemoryIngestInput's proposal shape. Scope resolution (guild
@@ -569,6 +650,11 @@ export class DefaultMemoryEngine implements MemoryEngine {
       this.logger?.warn({ ...safeFailure(error), guildId: input.guildId }, "Relation ingest failed");
       return { created: 0, rejected: rejected + valid.length };
     }
+    // A relation has no ID before it is stored; its payload identifies it.
+    if (input.context) await this.observe(valid.flatMap((relation) => {
+      const payload = memoryRelationPayload(relation);
+      return relation.contextProvenance && payload ? [{ kind: "relation" as const, artifactId: hashContent(payload), proof: relation.contextProvenance, inputs: observedInputs(input.context) }] : [];
+    }), input.guildId);
     return { created, rejected };
   }
 
@@ -686,8 +772,11 @@ export class DefaultMemoryEngine implements MemoryEngine {
       this.logger?.warn({ ...safeFailure(error), guildId: input.guildId }, "Memory ingest failed for one proposal");
       return null;
     }
+    await this.observeClaim(memory, input);
     if (memory.status === "candidate") {
-      memory = (await this.corroborate(memory, assertedByUserId, input.now, input.context)) ?? memory;
+      const promoted = await this.corroborate(memory, assertedByUserId, input.now, input.context);
+      // Promotion rewrites the claim's proof to cover both witnesses.
+      if (promoted) { memory = promoted; await this.observeClaim(memory, input); }
     }
     if (memory.status === "active" && memory.embedding) {
       await this.checkForConflicts(memory, input.now, input.context);

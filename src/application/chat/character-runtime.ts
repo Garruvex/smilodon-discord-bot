@@ -1,4 +1,5 @@
 import { ConfigurationModelGateway } from "../context/configuration-model-gateway.js";
+import type { ProvenanceArtifactShadow } from "../provenance/provenance-shadow.js";
 import { isEvaluationContext, type GuardedEvaluationContext } from "../context/guarded-evaluation-context.js";
 import { isConfigurationContext, type GuardedConfigurationContext } from "../context/guarded-configuration-context.js";
 import { GuardedConversationContext, isGuardedContext, projectDecisionContext, type GuardedContextPort } from "./guarded-conversation-context.js";
@@ -21,6 +22,7 @@ import type { GuildConfiguration } from "../../config/guild-configuration.js";
 import type { ChatProvider, ChatRequest, ChatResponse, ChannelHistoryMessage, StructuredCharacterProvider, PersonalMemoryExtractionAction } from "./chat-provider.js";
 import type { Memory, MemoryRepository } from "../memory/memory.js";
 import { resolveChannelMemoryMode } from "../memory/memory-channel-policy.js";
+import { memoryClaimProof } from "../memory/memory-claim-provenance.js";
 import { characterSettings, characterInactiveReason, type CharacterModuleId, type CharacterCapabilities } from "./character-settings.js";
 import { CharacterModuleRegistry, type CharacterTurn } from "./character-module-registry.js";
 import { CharacterMemory, type CharacterCandidateQuery, type CharacterMemoryWrite } from "./character-memory.js";
@@ -114,12 +116,24 @@ export class CharacterRuntime {
   // The simple participation route is optional; guilds and channels select it through the contract setting.
   // The guild's own custom emoji, read from cache; a bounded random sample joins the Unicode set per decision.
   public bindEmojiSource(source: (guildId: string) => readonly ServerEmoji[]): void { this.serverEmoji = source; }
+  // Stored character claims, callbacks and authored edits are recalled only through the graph, so each is
+  // published there as it is written.
+  private provenanceShadow: ProvenanceArtifactShadow | null = null;
+  public bindProvenanceShadow(shadow: ProvenanceArtifactShadow): void {
+    this.provenanceShadow = shadow; this.callbacks.bindProvenanceShadow(shadow); this.memory.bindProvenanceShadow(shadow);
+  }
   public bindSimpleDecision(service: SimpleParticipationService, instanceContract: DecisionContract): void { this.simple = service; this.instanceContract = instanceContract; }
   public capabilities(profile: GuildConfiguration, channelId: string): CharacterCapabilities {
     const participation = resolveParticipation(profile.chat.participation, channelId);
     return { decision: this.decisions.available || (this.simple?.available ?? false), context: profile.features.channelHistory && characterSettings(profile).channelOverrides[channelId]?.contextEnabled !== false && resolveChannelMemoryMode(profile.chat.channelMemoryModes, channelId) !== "disabled",
       memorySharing: profile.chat.sharedMemoryEnabled === true, continuation: participation.continuationEnabled, spontaneous: participation.spontaneousEnabled,
       excluded: !profile.features.chatbot || resolveChannelMemoryMode(profile.chat.channelMemoryModes, channelId) === "disabled" };
+  }
+  // Whether an optional guarded message turn here goes to the simple contract, whose decision
+  // reads only recent messages and names. Such a turn can decide before loading memories.
+  public decidesBeforeRecall(guildId: string, channelId: string): boolean {
+    const profile = this.profiles.find(guildId);
+    return !!profile && resolveDecisionContract(profile.chat.participation, channelId, this.instanceContract).contract === "simple";
   }
   public contextAllowed(guildId: string, channelId: string): boolean {
     const profile = this.profiles.find(guildId); return !!profile && passiveChannelAllowed(profile, channelId) && this.capabilities(profile, channelId).context;
@@ -442,13 +456,16 @@ export class CharacterRuntime {
     const classification = classifySimpleTurn({ events, current, botId, aliases: request.aliasCandidates, startedAt: this.startedAt, recentMessages: settings.context.decisionMessages });
     if (classification.excluded) return exclude(classification.excluded);
     const { kind, basis } = classification;
+    const availability = request.contextualActionAvailability?.[kind === "followup" ? "continuation" : "spontaneous"] ?? request.optionalActionsAvailable ?? { text: true, reaction: true };
+    const canReact = availability.reaction && participation.reactionsEnabled !== false;
+    // A message for someone else never gets text, so without a possible reaction there is nothing to decide.
+    if (classification.addressedElsewhere && !canReact) return exclude("addressed_elsewhere");
     if (!(kind === "followup" ? participation.continuationEnabled : participation.spontaneousEnabled)) return exclude(kind === "followup" ? "followups_disabled" : "joining_disabled", { kind, basis });
     // A linked follow-up into an exchange from before this process started waits out one idle window,
     // because the in-memory exchange counters did not survive the restart.
     if (kind === "followup" && basis === "linked" && turn.now - this.startedAt <= exchangeIdleMs &&
         (events.find((item) => item.messageId === classification.anchorMessageId)?.timestampMs ?? Infinity) < this.startedAt) return exclude("exchange_restart_wait", { kind, basis });
-    const availability = request.contextualActionAvailability?.[kind === "followup" ? "continuation" : "spontaneous"] ?? request.optionalActionsAvailable ?? { text: true, reaction: true };
-    const actions = { reply: availability.text, react: availability.reaction && participation.reactionsEnabled !== false };
+    const actions = { reply: availability.text && !classification.addressedElsewhere, react: canReact };
     if (!actions.reply && !actions.react) return exclude("no_action_available", { kind, basis });
 
     const thoughtsModule = this.registry.get<ThoughtsModule>("thoughts");
@@ -500,8 +517,7 @@ export class CharacterRuntime {
     this.logger?.info({ ...log, sourceMessageId: current.messageId, kind, basis, status: outcome.status, proposedAction: proposed, addressee: outcome.addressee, emoji: outcome.emoji, admission,
       emojiOptions: actions.react ? emoji.length : 0, score: outcome.score, scoreKind: outcome.scoreKind, threshold: threshold.value, thresholdSource: threshold.source, availableReply: actions.reply, availableReact: actions.react,
       route: outcome.route, latencyMs: outcome.latencyMs, usage: outcome.usage, confirmation, preview: participation.shadowMode, trial: admission !== "admitted",
-      thought: thought ? { outcome: thoughtOutcome, stance: thought.stance, length: thought.length, want: thought.want, heldOffered: held !== null, failure: thought.failure ?? null,
-        latencyMs: thought.latencyMs, usage: thought.usage } : null }, "Simple participation decision");
+      thought: thought ? { outcome: thoughtOutcome, stance: thought.stance, length: thought.length, want: thought.want, heldOffered: held !== null, failure: thought.failure ?? null } : null }, "Simple participation decision");
     if (admission !== "admitted" || proposed === null || proposed === "ignore") return finish(outcome.status);
     // A reply may carry the decision's extra reaction; a react needs one.
     const reaction = outcome.emojiChoice ? emojiReactionIdentifier(outcome.emojiChoice) : null;
@@ -510,7 +526,8 @@ export class CharacterRuntime {
     reportConversationDecision(this.logger, decision, "preflight", resolveConversationTrigger(request).interaction);
     // Character modules shape how the admitted reply sounds; they never took part in the decision.
     if (!request.characterEvaluation && !request.characterShadow) await this.registry.observe(current, turn);
-    const context = await this.registry.contribute(turn);
+    // A reaction sends no text, so it skips contributions; some read stored memory and would only delay it.
+    const context = proposed === "reply" ? await this.registry.contribute(turn) : [];
     const steering = proposed === "reply" && thought?.status === "valid" && !shadow && thought.stance && thought.stance !== "none" && thought.length ?
       [{ moduleId: "participation", text: `Planned approach: ${lengthText[thought.length]} ${stanceText[thought.stance]}. Stay natural and in character.` }] : [];
     request = { ...request, characterContext: [...(request.characterContext ?? []), ...context, ...steering,
@@ -631,7 +648,12 @@ export class CharacterRuntime {
     await persona.check({ kind: "persona", guildId, ownerUserId: null });
     const replacement = authorCharacterEdit(memory, channelId, userId, statement, this.now(), persona);
     if (!replacement) return "This entry cannot be edited in that channel. Choose its original channel and an active character entry.";
-    await this.repository.ingest(replacement);
+    const written = await this.repository.ingest(replacement);
+    // An authored revision carries a complete proof: the sources of a verified entry it replaces, or none.
+    const proof = memoryClaimProof(written.contextProvenance, written);
+    if (proof && this.provenanceShadow) {
+      await this.provenanceShadow({ kind: "claim", artifactId: written.id, proof, inputs: "background", at: written.updatedAt }).catch(() => "refused");
+    }
     await persona.check({ kind: "persona", guildId, ownerUserId: null });
     return `${moduleId} entry updated.`;
   }
@@ -690,7 +712,8 @@ export class CharacterRuntime {
           if (!port || port.guildId !== guildId || port.channelId !== activity.channelId || port.actorId !== userId) continue;
           const context = await GuardedConversationContext.open(port, { count: 0, budget: 0, burstIds: [] }).catch(() => null);
           if (!context || !(await context.memories([memory], true, now)).length ||
-              !await context.derived(schedule.contextProvenance, callbackProofPayload(memory, schedule), "character_state")) continue;
+              !await context.derived(schedule.contextProvenance, callbackProofPayload(memory, schedule), "character_state",
+                { kind: "character_state", graphKind: "callback", artifactId: memory.id })) continue;
           const schedulePayload = callbackProofPayload(memory, schedule);
           const claim = await this.callbacks.claim(memory, now, settings.modules.callbacks.maxPerDay, startOfLocalDay(now, profile.timezone)); if (!claim) continue;
           const eligible = async (fact: Memory): Promise<boolean> => {

@@ -13,6 +13,7 @@ import type { Logger } from "pino";
 import { withDiscordCaller } from "../../../application/diagnostics/discord-diagnostics.js";
 import { eligibilityReason, emitChatDiagnostic, safeFailure } from "../../../application/diagnostics/chat-diagnostics.js";
 import type { SocialChatEligibility } from "./social-chat-eligibility.js";
+import type { ProvenanceCandidate, ProvenanceDecision, ProvenanceReaderKind } from "../../../application/provenance/provenance-admission.js";
 import type { ChatPurpose } from "../../../application/chat/chat-policy.js";
 import { SocialOutputSuppressed, type MessageOriginStore, type MessageOrigin, type MessageOriginRecord } from "../../../application/chat/message-origin-store.js";
 
@@ -244,6 +245,30 @@ export class ChatTurnSupport {
           pending = pending.filter((id) => id < oldest);
         }
       },
+      // Revocations are keyed by message alone, so they also cover the bot's own replies.
+      ...(eligibility?.checksRevocations ? { revoked: (ids: readonly string[], signal: AbortSignal): Promise<readonly boolean[]> =>
+        signal.aborted ? Promise.reject(new Error("aborted")) : eligibility.revokedMessages(source.guildId!, source.channelId, ids),
+        revocationRevision: (signal: AbortSignal): Promise<number> =>
+          signal.aborted ? Promise.reject(new Error("aborted")) : eligibility.revocationRevision(source.guildId!, source.channelId) } : {}),
+      // The graph gate admits every stored artifact (earlier replies, sessions, claims, aliases, relations,
+      // character state); it runs only beside sourcesAllowed. Without it none is admitted.
+      ...(eligibility?.provenanceGate && eligibility.checksCitedSources ? { graph: {
+        decide: (kind: ProvenanceReaderKind, candidates: readonly ProvenanceCandidate[], audienceUserId: string | null, signal: AbortSignal): Promise<readonly ProvenanceDecision[]> =>
+          signal.aborted ? Promise.reject(new Error("aborted")) : eligibility.provenanceGate!.decideDetailed(kind, { guildId: source.guildId!, channelId: source.channelId, audienceUserId }, candidates),
+      } } : {}),
+      // Without a citation forget policy no cited message is allowed, so no stored artifact is admitted.
+      ...(eligibility?.checksCitedSources ? { sourcesAllowed: async (cited: Parameters<NonNullable<GuardedContextPort["sourcesAllowed"]>>[0], signal: AbortSignal): Promise<readonly boolean[]> => {
+        const denied = cited.map(() => false);
+        if (!eligibility || signal.aborted || !cited.length || !policyCurrent() || !await scopeAllowed() || !await readable()) return denied;
+        const botId = source.client.user?.id;
+        // The bot's own replies carry their own proof; only people's messages have forget and opt-out rules.
+        const people = cited.filter((item) => item.authorId !== botId);
+        const forgotten = await eligibility.citedSourcesForgotten(source.guildId!, source.channelId, people).catch(() => people.map(() => true));
+        const blocked = new Set(people.filter((_item, index) => forgotten[index]).map((item) => item.messageId));
+        const allowed = await Promise.all(cited.map(async (item) => item.authorId === botId ||
+          !blocked.has(item.messageId) && eligibility.canCollectAuthor(source, item.authorId, await member(item.authorId, signal))));
+        return signal.aborted || !policyCurrent() ? denied : allowed;
+      } } : {}),
       read: async (id, signal): Promise<GuardedContextSource | null> => {
         const filtered = state(signal).filtered;
         if (filtered.has(id)) return filtered.get(id)!;
@@ -633,7 +658,10 @@ export class ChatTurnSupport {
           origin: params.origin ?? "chat", sourceMessageId: params.sourceMessage.id, createdAt: Date.now(),
           contextProvenance: (params.origin ?? "chat") === "chat" ? proof && assets.length ? { ...proof, outputAssetsHash: guardedAssetsHash(assets) } : proof : null,
           };
-          if (sessionProof && record.origin === "chat") await this.origins.recordSession(record); else await this.origins.record(record);
+          // Either proof also goes to the provenance graph, with how each input reached the turn; a session
+          // proof's revision expires with the session.
+          if (sessionProof && record.origin === "chat") await this.origins.recordSession(record, params.contextLease?.graphInputs());
+          else await this.origins.record(record, durableProof && params.contextLease && record.contextProvenance ? params.contextLease.graphInputs() : undefined);
         } catch (error) { emitChatDiagnostic(this.logger, { event: "chat.delivery.bookkeeping_failed", stage: "origin", ...safeFailure(error, "operation_error") }); }
       }
       return sent;

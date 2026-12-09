@@ -1,12 +1,14 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { freshDocument, memoryProvider, guildId, actorUserId } from "../helpers/settings-fixtures.js";
 import { CharacterRuntime } from "../../src/application/chat/character-runtime.js";
 import { AuthorizedConversationService as ChatConversationService } from "../helpers/authorized-conversation-service.js";
 import { SqliteChatStateStore } from "../../src/infrastructure/persistence/sqlite-chat-state-store.js";
 import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+// The production facade, so a method it fails to expose shows up here.
+import { createGuardedMemoryEngine } from "../../src/application/context/guarded-memory-gateway.js";
 import { createSqliteDatabaseConnection, type SqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
 import { SimpleParticipationService } from "../../src/application/chat/simple-decision.js";
@@ -47,7 +49,7 @@ function setup(instance: DecisionContract = "simple", decide: (prompt: string) =
   now = 100_000;
   const simpleCall = vi.fn((prompt: string) => Promise.resolve(decide(prompt)));
   runtime.bindSimpleDecision(new SimpleParticipationService({ provider: { generateCharacterData: simpleCall }, source: "reply", endpoint: "reply-provider", model: "decision-model", reasoningEffort: "low" }), instance);
-  const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), new DefaultMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => now);
+  const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), createGuardedMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => now);
   const run: Harness["run"] = async (overrides) => {
     const deliver = vi.fn(() => Promise.resolve("sent")); const { current, history = [], ...rest } = overrides;
     for (const event of history) service.observe(guildId, channelId, event);
@@ -199,7 +201,7 @@ describe("simple participation", () => {
       const first = await run({ interaction: "implicit_followup", activityLimits, current: message("one", 98_000, actorUserId, "and the lint?"), history: [human, bot] });
       expect(first.deliver).toHaveBeenCalledOnce();
       setNow(130_000);
-      const second = await run({ interaction: "implicit_followup", activityLimits, current: message("two", 129_000, actorUserId, "and the tests?"), history: [human, bot, message("one", 98_000, actorUserId, "and the lint?")] });
+      const second = await run({ interaction: "implicit_followup", activityLimits, current: message("two", 129_000, actorUserId, "and the tests?"), history: [human, bot, message("one", 98_000, actorUserId, "and the lint?")], optionalReactionsEnabled: false });
       // The limit is known before any model call, so nothing is decided or generated.
       expect(second.deliver).not.toHaveBeenCalled();
       expect(reply).toHaveBeenCalledTimes(1); expect(simpleCall).toHaveBeenCalledTimes(1);
@@ -259,18 +261,45 @@ describe("simple participation", () => {
     quiet.runtime.bindEmojiSource(() => [{ id: "1", name: "blob_1", animated: false }]);
     await quiet.profiles.update(guildId, { chatParticipation: { spontaneousEnabled: true, spontaneousChannelIds: [channelId] } });
     try {
-      await quiet.run({ current: message("current", 99_000, actorUserId, "anyone know a good dog toy"), historyReactionsEnabled: false });
+      await quiet.run({ current: message("current", 99_000, actorUserId, "anyone know a good dog toy"), optionalReactionsEnabled: false });
       expect(decisions(quiet.logger)[0]).toMatchObject({ emojiOptions: 0, availableReact: false });
       expect(quiet.simpleCall.mock.calls[0]![0]).not.toContain("blob_1");
     } finally { quiet.service.stopScheduling(); await quiet.service.drain(); }
   });
-  it("skips the model for a disabled kind and a reply to another human, and reports exclusions at debug level only", async () => {
+  it("offers a message for someone else a reaction but never text, inside a follow-up", async () => {
+    const human = message("ask", 90_000, actorUserId, "can you check the build"); const bot = message("answer", 95_000, "bot", "it passed", { replyToMessageId: "ask", replyToAuthorId: actorUserId });
+    const current = message("current", 98_000, actorUserId, "<@123> the bot says dinner is all you can eat");
+    const reacts = setup("simple", () => ({ action: "react", emoji: "😂" }));
+    await reacts.profiles.update(guildId, { chatParticipation: { continuationEnabled: true } });
+    try {
+      const { result, deliver } = await reacts.run({ interaction: "implicit_followup", current, history: [human, bot], historyReactionsEnabled: true });
+      expect(decisions(reacts.logger)[0]).toMatchObject({ kind: "followup", availableReply: false, availableReact: true, proposedAction: "react", admission: "admitted" });
+      expect(reacts.simpleCall.mock.calls[0]![0]).toContain('"availableActions":["react","ignore"]');
+      expect(reacts.reply).not.toHaveBeenCalled(); expect(deliver).not.toHaveBeenCalled(); expect(result.reactionEmoji).toBe("😂");
+    } finally { reacts.service.stopScheduling(); await reacts.service.drain(); }
+    const replies = setup("simple", () => ({ action: "reply", emoji: "none", addressee: "bot" }));
+    await replies.profiles.update(guildId, { chatParticipation: { continuationEnabled: true } });
+    try {
+      const { deliver } = await replies.run({ interaction: "implicit_followup", current, history: [human, bot], historyReactionsEnabled: true });
+      expect(decisions(replies.logger)[0]).toMatchObject({ availableReply: false, admission: "invalid_output" });
+      expect(replies.reply).not.toHaveBeenCalled(); expect(deliver).not.toHaveBeenCalled();
+    } finally { replies.service.stopScheduling(); await replies.service.drain(); }
+  });
+  it("offers optional reactions without the history reactions flag", async () => {
+    const { profiles, run, logger, service } = setup("simple", () => ({ action: "react", emoji: "😂" }));
+    await profiles.update(guildId, { chatParticipation: { spontaneousEnabled: true, spontaneousChannelIds: [channelId] } });
+    try {
+      const { result } = await run({ current: message("current", 99_000, actorUserId, "my cat fell off the shelf"), historyReactionsEnabled: false });
+      expect(decisions(logger)[0]).toMatchObject({ availableReact: true, admission: "admitted" }); expect(result.reactionEmoji).toBe("😂");
+    } finally { service.stopScheduling(); await service.drain(); }
+  });
+  it("skips the model for a disabled kind and for a reply to another human when no reaction is possible, and reports exclusions at debug level only", async () => {
     const { profiles, run, logger, simpleCall, service } = setup();
     await profiles.update(guildId, { chatParticipation: { continuationEnabled: true } });
     try {
       await run({ current: message("a", 99_000, actorUserId, "random chatter") });
       const bob = message("bob", 98_000, "bob", "hey alice");
-      await run({ interaction: "implicit_followup", current: message("b", 99_500, actorUserId, "yes sure", { replyToMessageId: "bob", replyToAuthorId: "bob" }), history: [bob] });
+      await run({ interaction: "implicit_followup", current: message("b", 99_500, actorUserId, "yes sure", { replyToMessageId: "bob", replyToAuthorId: "bob" }), history: [bob], optionalReactionsEnabled: false });
       expect(simpleCall).not.toHaveBeenCalled(); expect(decisions(logger)).toHaveLength(0);
       expect(exclusions(logger).map((entry) => entry.reason)).toEqual(["joining_disabled", "addressed_elsewhere"]);
       expect(fieldsOf(logger.info, "chat.simple_exclusion")).toHaveLength(0);
@@ -321,8 +350,8 @@ describe("simple participation", () => {
     } finally { service.stopScheduling(); await service.drain(); }
   });
   it("steers an admitted reply with the held thought's stance and length, never with model-written text", async () => {
-    const answer = (prompt: string): unknown => prompt.includes("Imagine the bot replies") ? { stance: "joke", length: "one_line" } :
-      prompt.includes("This is a second look") ? { confirm: "yes" } : { action: "reply", emoji: "none", addressee: "bot" };
+    const answer = (prompt: string): unknown => prompt.includes("This is a second look") ? { confirm: "yes" } :
+      { action: "reply", emoji: "none", addressee: "bot", ...(prompt.includes("imagine the bot does reply") ? { stance: "joke", length: "one_line" } : {}) };
     const { profiles, reply, run, service } = setup("simple", answer);
     await profiles.update(guildId, { chatParticipation: { spontaneousEnabled: true, spontaneousChannelIds: [channelId] }, character: { enabled: true, modules: { thoughts: { enabled: true, shadow: false } } } });
     try {
@@ -348,7 +377,7 @@ describe("simple participation", () => {
   });
   it("holds an ignored thought, offers it to the next decision in the same scope and not when shadow is on", async () => {
     let held = false;
-    const answer = (prompt: string): unknown => prompt.includes("Imagine the bot replies") ? { stance: "agree", length: "one_line" } : { action: "ignore", emoji: "none" };
+    const answer = (prompt: string): unknown => ({ action: "ignore", emoji: "none", ...(prompt.includes("imagine the bot does reply") ? { stance: "agree", length: "one_line" } : {}) });
     const run1 = setup("simple", answer);
     await run1.profiles.update(guildId, { chatParticipation: { spontaneousEnabled: true, spontaneousChannelIds: [channelId] }, character: { enabled: true, modules: { thoughts: { enabled: true, shadow: false } } } });
     try {
@@ -368,5 +397,51 @@ describe("simple participation", () => {
       await shadow.run({ current: message("b", 129_500, actorUserId, "honestly cats win"), history: [message("a", 99_000, actorUserId, "cats are better than dogs")] });
       expect(shadow.simpleCall.mock.calls.some(([prompt]) => String(prompt).includes("held back from replying"))).toBe(false);
     } finally { shadow.service.stopScheduling(); await shadow.service.drain(); }
+  });
+});
+
+describe("simple participation decides before loading memory", () => {
+  // Spies call through to the real engine unless a test replaces the implementation.
+  const spyRecall = (): { recall: MockInstance<DefaultMemoryEngine["recall"]>; aliases: MockInstance<DefaultMemoryEngine["recallAliases"]> } =>
+    ({ recall: vi.spyOn(DefaultMemoryEngine.prototype, "recall"), aliases: vi.spyOn(DefaultMemoryEngine.prototype, "recallAliases") });
+  it.each([
+    ["an ignore", { action: "ignore", emoji: "none" }, false],
+    ["a reaction", { action: "react", emoji: "😂" }, false],
+    ["a preview", { action: "reply", emoji: "none", addressee: "bot" }, true],
+  ] as const)("never recalls memories for %s, and still looks up the names in the message", async (_label, decision, shadowMode) => {
+    const { recall, aliases } = spyRecall();
+    const { profiles, reply, run, runtime, service } = setup("simple", () => decision);
+    const contribute = vi.spyOn(runtime["registry"], "contribute");
+    await profiles.update(guildId, { chatParticipation: { spontaneousEnabled: true, spontaneousChannelIds: [channelId], shadowMode } });
+    try {
+      const { result } = await run({ current: message("current", 99_000, actorUserId, "my cat just fell off the shelf") });
+      expect(recall).not.toHaveBeenCalled(); expect(aliases).toHaveBeenCalledOnce();
+      expect(reply).not.toHaveBeenCalled(); expect(contribute).not.toHaveBeenCalled();
+      if (decision.action === "react") expect(result.reactionEmoji).toBe("😂");
+    } finally { service.stopScheduling(); await service.drain(); }
+  });
+  it("recalls memories only after the decision admits a reply, and generates with them", async () => {
+    const { recall } = spyRecall();
+    const { profiles, reply, run, simpleCall, service } = setup();
+    const calls: string[] = [];
+    simpleCall.mockImplementation(() => { calls.push("decide"); return Promise.resolve({ action: "reply", emoji: "none", addressee: "bot" }); });
+    recall.mockImplementation(() => { calls.push("recall"); return Promise.resolve({ memories: [], causalChains: [] }); });
+    await profiles.update(guildId, { chatParticipation: { spontaneousEnabled: true, spontaneousChannelIds: [channelId] } });
+    try {
+      const { deliver } = await run({ current: message("current", 99_000, actorUserId, "anyone know a good cat toy") });
+      expect(calls).toEqual(["decide", "recall"]);
+      expect(reply).toHaveBeenCalledOnce(); expect(deliver).toHaveBeenCalledOnce();
+    } finally { service.stopScheduling(); await service.drain(); }
+  });
+  it("keeps recall before the decision for explicit requests and legacy channels", async () => {
+    for (const [instance, interaction] of [["simple", "direct_mention"], ["legacy", "group_conversation"]] as const) {
+      const { recall, aliases } = spyRecall();
+      const { profiles, run, service } = setup(instance);
+      await profiles.update(guildId, { chatParticipation: { spontaneousEnabled: true, spontaneousChannelIds: [channelId] } });
+      try {
+        await run({ interaction, current: message("current", 99_000, actorUserId, interaction === "direct_mention" ? "<@bot> hello" : "anyone know a good cat toy") });
+        expect(recall).toHaveBeenCalledOnce(); expect(aliases).not.toHaveBeenCalled();
+      } finally { service.stopScheduling(); await service.drain(); vi.restoreAllMocks(); }
+    }
   });
 });

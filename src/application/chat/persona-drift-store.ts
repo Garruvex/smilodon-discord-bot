@@ -1,3 +1,4 @@
+import { hashContent } from "../assets/content-hash.js";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -12,6 +13,7 @@ import { personaDriftPayload, type ScopedPersonaDrift } from "./persona-drift-pr
 import type { ConversationModelGateway } from "../context/conversation-model-gateway.js";
 import type { ChatSessionExchange } from "./chat-state-store.js";
 import { SocialOutputSuppressed } from "./message-origin-store.js";
+import type { ProvenanceArtifactShadow } from "../provenance/provenance-shadow.js";
 
 const scopedDriftSchema = z.object({ guildId: z.string().min(1).max(128), channelId: z.string().min(1).max(128), epoch: z.string().uuid(), personalitySourceHash: z.string().regex(/^[a-f0-9]{64}$/u),
   text: z.string().max(1000), updatedAt: z.number().finite().nonnegative(), contextProvenance: contextProvenanceSchema }).strict();
@@ -20,6 +22,9 @@ const scopedDriftSchema = z.object({ guildId: z.string().min(1).max(128), channe
 // also erases legacy global files without promoting them into context.
 export class PersonaDriftStore {
   private readonly queue = new KeyedSerialQueue();
+  private shadow: ProvenanceArtifactShadow | null = null;
+  // With the graph bound, a replacement is exposed only after its revision is published as current.
+  public bindProvenanceShadow(shadow: ProvenanceArtifactShadow): void { this.shadow = shadow; }
 
   public constructor(
     private readonly runtimeDataDirectory: string,
@@ -63,12 +68,40 @@ export class PersonaDriftStore {
       if (await context.resource({ kind: "persona_drift", id: epoch }) !== epoch) return;
       const previous = await this.getScoped(guildId, channelId);
       const next = await gateway.drift(context, sessions, previous, personalitySourceHash, epoch, now);
-      if (!next || !await context.derived(next.contextProvenance, personaDriftPayload(next), "character_state") || !await context.validate()) return;
+      if (!next || !await context.derived(next.contextProvenance, personaDriftPayload(next), "character_state", "own") || !await context.validate()) return;
       const target = this.scopedPath(guildId, channelId); const temporary = `${target}.tmp`;
       await mkdir(resolve(target, ".."), { recursive: true });
       await writeFile(temporary, JSON.stringify(next), "utf8");
       if (!await context.validate()) { await rm(temporary, { force: true }); return; }
+      // The graph's current pointer moves first. A refused or failed publication keeps the old drift.
+      if (this.shadow && await this.shadow({ kind: "drift", artifactId: `persona-drift:${epoch}`, proof: next.contextProvenance, inputs: context.graphInputs(), at: now })
+        .catch(() => "refused" as const) !== "published") { await rm(temporary, { force: true }); return; }
       await rename(temporary, target);
+    });
+  }
+
+  // Revocation cleanup. Deletes the channel's drift only if the stored version cites a revoked message
+  // as conversation. It runs on the same per-guild queue as evolution, so the version checked is the
+  // version removed, and a replacement written first that does not cite it is kept. Returns files removed.
+  public async forgetCitingMessages(guildId: string, channelId: string, messageIds: readonly string[]): Promise<number> {
+    const ids = new Set(messageIds);
+    return this.queue.run(guildId, async () => {
+      const drift = await this.getScoped(guildId, channelId);
+      if (!drift?.contextProvenance.dependencies.some((source) => source.channelId === channelId && ids.has(source.messageId) &&
+        source.projection?.kind !== "background_text")) return 0;
+      await rm(this.scopedPath(guildId, channelId), { force: true });
+      return 1;
+    });
+  }
+
+  // Revocation cleanup for drift whose graph ancestry reaches a revoked message: deletes the channel's
+  // drift only while it is still one of these versions, on the same queue as evolution.
+  public async forgetVersions(guildId: string, channelId: string, versions: readonly { artifactId: string; outputHash: string }[]): Promise<number> {
+    return this.queue.run(guildId, async () => {
+      const drift = await this.getScoped(guildId, channelId);
+      if (!drift || !versions.some((version) => version.artifactId === `persona-drift:${drift.epoch}` && version.outputHash === hashContent(personaDriftPayload(drift)))) return 0;
+      await rm(this.scopedPath(guildId, channelId), { force: true });
+      return 1;
     });
   }
 

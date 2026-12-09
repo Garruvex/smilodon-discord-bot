@@ -6,11 +6,18 @@ import { ChatTurnSupport } from "../../src/infrastructure/discord/behaviors/chat
 import type { SocialChatEligibility } from "../../src/infrastructure/discord/behaviors/social-chat-eligibility.js";
 import { captureDiagnosticLogger } from "../helpers/diagnostic-logger.js";
 import { withSessionMessageOrigins } from "../../src/application/chat/session-message-origins.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
+import { productionProvenance } from "../helpers/production-provenance.js";
 
 type MessageFetch = (options: { message?: string; before?: string; limit?: number }) => Promise<Message | Map<string, Message> | null>;
-afterEach(() => vi.useRealTimers());
+const close: (() => void)[] = [];
+afterEach(() => { vi.useRealTimers(); for (const cleanup of close.splice(0)) cleanup(); });
 
-async function fixture(retention: "durable" | "session" = "durable", snapshots = false): Promise<{
+// graph: production's provenance wiring, which admits an earlier reply or session exchange.
+async function fixture(retention: "durable" | "session" = "durable", snapshots = false, graph = false): Promise<{
   lease: GuardedConversationContext; messages: Map<string, Message>;
   fetch: Mock<MessageFetch>; memberFetch: ReturnType<typeof vi.fn>; denied: Set<string>;
   port: GuardedContextPort;
@@ -44,7 +51,14 @@ async function fixture(retention: "durable" | "session" = "durable", snapshots =
   } as unknown as SocialChatEligibility;
   const { logger, records } = captureDiagnosticLogger();
   const backendRecord = vi.fn();
-  const support = new ChatTurnSupport(logger, eligibility, withSessionMessageOrigins({ record: backendRecord, find: vi.fn().mockResolvedValue(null) }));
+  let backend: Parameters<typeof withSessionMessageOrigins>[0] = { record: backendRecord, find: vi.fn().mockResolvedValue(null) };
+  if (graph) {
+    const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "discord-validation-"))); close.push(() => connection.close());
+    const provenance = productionProvenance(connection.database, backend); backend = provenance.origins;
+    Object.assign(eligibility, { provenanceGate: provenance.gate, checksCitedSources: true, canCollectAuthor: () => true,
+      citedSourcesForgotten: (_guildId: string, _channelId: string, sources: readonly { messageId: string }[]) => Promise.resolve(sources.map((source) => forgotten.has(source.messageId))) });
+  }
+  const support = new ChatTurnSupport(logger, eligibility, withSessionMessageOrigins(backend));
   const port = support.createContextPort(messages.get("41")!);
   const lease = await GuardedConversationContext.open(port, { count: 40, budget: 24000, burstIds: [] });
   fetch.mockClear(); memberFetch.mockClear();
@@ -53,7 +67,7 @@ async function fixture(retention: "durable" | "session" = "durable", snapshots =
 
 describe("Fallback guarded validation without Discord event snapshots", () => {
   it("continues a session-only exchange through actual delivery and fresh Discord source reads without a durable origin write", async () => {
-    const { support, lease, messages, fetch, backendRecord } = await fixture("session");
+    const { support, lease, messages, fetch, backendRecord } = await fixture("session", false, true);
     const current = messages.get("41")!;
     const sent = { ...current, id: "42", createdTimestamp: 42, content: "SESSION_ONLY_REPLY", author: { id: "bot", bot: true, username: "Bot" }, attachments: new Collection() } as unknown as Message;
     messages.set("42", sent);
@@ -64,7 +78,9 @@ describe("Fallback guarded validation without Discord event snapshots", () => {
     const next = await GuardedConversationContext.open(support.createContextPort(nextMessage), { count: 0, budget: 0, burstIds: [] });
     expect(await next.sessions([{ user: { content: "text 41", sourceMessageId: "41", createdAt: 41, channelMemoryMode: "session_only" },
       assistant: { content: sent.content, messageIds: ["42"], createdAt: 42 }, contextProvenance: null }])).toHaveLength(1);
-    expect(await next.validate()).toBe(true); expect(fetch.mock.calls.length).toBeLessThanOrEqual(5);
+    // One fresh read of each source at open (the current message, the exchange's question and the delivered
+    // reply), and one each again at validation.
+    expect(await next.validate()).toBe(true); expect(fetch.mock.calls.length).toBeLessThanOrEqual(6);
   });
   it("batches distant dependency groups with simulated REST delay and multiple authors", async () => {
     const { port, fetch, messages, memberFetch } = await fixture(); vi.useFakeTimers();

@@ -8,3 +8,8 @@ config/local
 data
 lavalink/plugins
 lavalink/logs
+# Secrets: never send them to the build context.
+**/.env
+**/*.env
+config/instances
+compose.yaml
