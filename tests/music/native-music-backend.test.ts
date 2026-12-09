@@ -21,6 +21,7 @@ describe("native music backend: yt-dlp resolution", () => {
   it("refuses DRM-only services instead of handing them to yt-dlp", () => {
     expect(() => classifyQuery("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC")).toThrow(UnsupportedSourceError);
     expect(() => classifyQuery("https://music.apple.com/us/album/x/1")).toThrow(UnsupportedSourceError);
+    expect(() => classifyQuery("https://www.kkbox.com/tw/tc/song/abc")).toThrow(UnsupportedSourceError);
     expect(() => classifyQuery("   ")).toThrow(UnsupportedSourceError);
   });
 
@@ -30,6 +31,18 @@ describe("native music backend: yt-dlp resolution", () => {
     expect(() => classifyQuery("http://postgres:5432/")).toThrow(UnsupportedSourceError);
     expect(() => classifyQuery("http://169.254.169.254/latest/meta-data")).toThrow(UnsupportedSourceError);
     expect(() => classifyQuery("https://notyoutube.com/watch?v=x")).toThrow(UnsupportedSourceError);
+  });
+
+  it("plays Bilibili, Mixcloud and files uploaded to Discord", () => {
+    expect(classifyQuery("https://www.bilibili.com/video/BV1xx411c7mD").kind).toBe("url");
+    expect(classifyQuery("https://www.mixcloud.com/someone/some-mix/").kind).toBe("url");
+    expect(classifyQuery("https://cdn.discordapp.com/attachments/1/2/song.mp3?ex=1").kind).toBe("url");
+    expect(classifyQuery("https://media.discordapp.net/attachments/1/2/song.ogg").kind).toBe("url");
+    // Only Discord's attachment paths over https, and no short-link hosts.
+    expect(() => classifyQuery("http://cdn.discordapp.com/attachments/1/2/song.mp3")).toThrow(UnsupportedSourceError);
+    expect(() => classifyQuery("https://cdn.discordapp.com/avatars/1/x.png")).toThrow(UnsupportedSourceError);
+    expect(() => classifyQuery("https://discord.com/attachments/1/2/song.mp3")).toThrow(UnsupportedSourceError);
+    expect(() => classifyQuery("https://b23.tv/abc")).toThrow(UnsupportedSourceError);
   });
 
   it("ends options before the target so a query can't become a flag", () => {

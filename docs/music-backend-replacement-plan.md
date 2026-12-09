@@ -58,6 +58,7 @@ Legend: **Kept** means the behaviour stays the same in the native backend.
 | Permission/stage checks | `assertBotCanJoinVoiceChannel`, `prepareStageChannel` | Same code. Stage unsuppress is not ported yet. | Kept | Permission check only |
 | Text search | `spsearch:` first, `ytsearch:` as fallback (`searchWithFallback`) | `yt-dlp ytsearch1:<q>`. Spotify-first search moves to the Web API matcher (§3.3). | Replaced | YouTube search only |
 | Direct URLs (YouTube, SoundCloud, Bandcamp, Twitch, Vimeo, Nico) | youtube-source plus Lavaplayer's built-in sources | yt-dlp extractors, restricted to a host allowlist | Replaced | Yes |
+| New sources: Bilibili, Mixcloud, files uploaded to Discord | Not available today (Discord attachments only through the generic `http` source) | yt-dlp extractors. Discord files only from `cdn.discordapp.com`/`media.discordapp.net` `/attachments/` paths over https. See §3.2a. | New | Yes (allowlist) |
 | Generic `http` source (any URL) | Lavaplayer `http: true` | **Dropped on purpose.** Letting yt-dlp or ffmpeg fetch any URL a user pastes is SSRF into the compose network (Postgres, the Docker host, cloud metadata). Unlisted hosts are refused. | Dropped | Enforced |
 | Playlists/albums | Lavalink `loadType: "playlist"`, capped at 6 by `*LoadLimit` | `yt-dlp --flat-playlist -J` with the same cap, plus Spotify Web API for Spotify playlists and albums | Replaced | No (`--no-playlist`) |
 | Spotify/Apple Music links | LavaSrc: metadata from the Web API, then `ytsearch:"ISRC"`, `ytsearch:%QUERY%`, `scsearch:%QUERY%` | Same mirror model, done in-process (§3.3) | Replaced | Refused with "nothing playable" |
@@ -126,9 +127,41 @@ Legend: **Kept** means the behaviour stays the same in the native backend.
   so a 6-track playlist or an autoqueue vote doesn't fork 10 Python
   processes.
 
-### 3.3 Spotify, Apple Music and Deezer: metadata only, then a mirror
+### 3.2a Sources in scope
 
-This is the same model LavaSrc uses, run in-process:
+| Source | Links accepted | Notes |
+|---|---|---|
+| YouTube / YouTube Music | `youtube.com` (incl. `music.`), `youtu.be` | Main source, also the default for text search |
+| SoundCloud | `soundcloud.com` (incl. `on.` short links) | Some major-label tracks are 30-second previews only |
+| Bandcamp, Twitch, Vimeo, Niconico | their domains | Carried over from Lavalink |
+| **Bilibili** | `bilibili.com` | Chinese, anime, VOCALOID and cover music. The `b23.tv` short links stay off the list until yt-dlp's handling of them has been checked, because yt-dlp follows redirects without re-checking the list. |
+| **Mixcloud** | `mixcloud.com` | DJ mixes and radio shows. Long items (often 1–2 h) are resolved but never buffered to the cache (§3.4). |
+| **Discord attachments** | `https://cdn.discordapp.com/attachments/…`, `https://media.discordapp.net/attachments/…` | A file someone uploaded to a channel. Discord's signed links expire after about a day, so these are played from the link (resolved when queued) and never re-resolved. Only audio/video files decode; anything else fails as "nothing playable". |
+
+Not in the first version, but each is one more allowlist entry plus a test
+when people ask for it: NetEase Cloud Music (free tracks only), Internet
+Archive, TikTok/X/Instagram/Reddit clips, podcasts (direct mp3 links), and
+internet radio (Icecast/SHOUTcast streams, played by ffmpeg directly, which
+suits 24/7 mode). Each extra site is another yt-dlp extractor that can
+break, so they are added on demand.
+
+### 3.3 Spotify and other metadata-only services, then a mirror
+
+This is the same model LavaSrc uses, run in-process. Spotify is in scope
+for the first version. The matcher is written once, behind a small
+`MetadataSource` interface (parse a link → a list of `{title, artists,
+durationMs, isrc?, artworkUrl}`), so other services that only provide song
+information can be added as adapters without copying the matching logic.
+**KKBOX** is the first planned adapter after Spotify: it is the main
+streaming service in Taiwan, its Open API gives song, album and playlist
+metadata, and its listings for Mandarin, Cantonese and Taiwanese songs are
+often cleaner than Spotify's. It isn't confirmed that the KKBOX API returns
+ISRC codes, so its matches may rely on title, artist and duration only.
+KKBOX links are already recognised and refused with "needs the metadata
+matcher" instead of "not playable". Apple Music and Deezer would be further
+adapters.
+
+The Spotify steps:
 
 1. Parse the link (track, album, playlist or artist top tracks).
 2. **Spotify Web API, Client Credentials flow**, with the
@@ -142,6 +175,10 @@ This is the same model LavaSrc uses, run in-process:
    candidate is accepted when its duration is within ±5 s (±10 % for long
    tracks) and the cleaned title and artist match. Reuse
    `cleanArtistName` and the title cleaning in `synced-lyrics-client.ts`.
+   Among acceptable candidates, prefer YouTube Music's official audio
+   uploads (the auto-generated "Artist - Topic" channels and label
+   channels). They have no music-video intros, and their clean titles also
+   help the lyrics lookup.
 4. The queue item keeps the **Spotify metadata** (title, artist, artwork) for
    display and lyrics lookup, and the matched YouTube/SoundCloud URL for
    playback. That matches what users see today.
@@ -150,7 +187,7 @@ This is the same model LavaSrc uses, run in-process:
    credentials, go straight to `ytsearch1:`.
 
 **Not done, by design:** no librespot or any Spotify Connect/streaming
-protocol, no Widevine, no Spotify CDN URLs, no Apple or Deezer stream URLs
+protocol, no Widevine, no Spotify CDN URLs, no Apple, Deezer or KKBOX stream URLs
 (the Deezer `arl` path in today's config stays unused). Spotify's developer
 terms and API access rules change, and some endpoints are closed to new apps
 since late 2024. Before building this, check that the endpoints listed above
@@ -312,7 +349,8 @@ and restarting that bot. Lavalink keeps running until the last stage.
    is still in compose. Check: join, play URL and search, queue, skip,
    seek, volume, a 2-hour livestream, disconnect/move cleanup, panel
    rendering, and RSS/CPU measurements.
-3. **Parity work.** Spotify matcher (§3.3), playlists, prefetch cache
+3. **Parity work.** Spotify matcher behind the `MetadataSource` interface
+   (§3.3), playlists, prefetch cache
    (§3.4), filters (§3.5), autoqueue and vote (port `LavalinkAutoQueue`
    onto the resolver), lyrics wiring (reuse `resolveSyncedLyrics` and the
    cache), live re-resolve (§3.6), empty-channel/queue timers, stage
@@ -326,6 +364,8 @@ and restarting that bot. Lavalink keeps running until the last stage.
    the `local:lavalink` scripts, the `lavalink-client` dependency,
    `src/infrastructure/lavalink/`, the `LAVALINK_*` variables, and the
    `YOUTUBE_REFRESH_TOKEN` and remote-cipher configuration.
+6. **Later, on demand:** the KKBOX adapter for the matcher (§3.3), then
+   other sources from the "not in the first version" list in §3.2a.
 
 ## 6. Risks
 
@@ -373,8 +413,9 @@ and restarting that bot. Lavalink keeps running until the last stage.
   the full command still exits 1 because of those.
 - `@snazzah/davey` ships a `linux-x64-musl` prebuilt, so the Alpine runtime
   image doesn't need a compiler for DAVE.
-- Unit tests cover query classification (search vs. URL, host allowlist,
-  refusal of Spotify, Apple Music and Deezer links, option injection
+- Unit tests cover query classification (search vs. URL, host allowlist
+  including Bilibili, Mixcloud and Discord attachment links, refusal of
+  Spotify, KKBOX, Apple Music and Deezer links, option injection
   through `--`), parsing of yt-dlp JSON for a single video, a search result,
   a livestream and an empty search, the ffmpeg arguments (input-side seek,
   volume, header CR/LF stripping, no seek on livestreams), and the

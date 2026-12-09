@@ -60,16 +60,31 @@ const searchResultSchema = z.object({
   entries: z.array(videoSchema),
 });
 
-// Spotify, Apple Music and Deezer serve DRM-protected audio. Their links are
-// only ever used for metadata (title/artist/ISRC) that is then matched to a
-// YouTube/SoundCloud source; the proof of concept doesn't do that match yet.
-const metadataOnlyHosts = /(^|\.)(spotify\.com|spotify\.link|music\.apple\.com|deezer\.com|deezer\.page\.link)$/i;
+// Spotify, KKBOX, Apple Music and Deezer serve DRM-protected audio. Their
+// links are only ever used for metadata (title/artist/ISRC) that is then
+// matched to a YouTube/SoundCloud source; the proof of concept doesn't do
+// that match yet.
+const metadataOnlyHosts = /(^|\.)(spotify\.com|spotify\.link|kkbox\.com|kkbox\.fm|music\.apple\.com|deezer\.com|deezer\.page\.link)$/i;
 
 // Sites a pasted link may point at. Lavalink's generic "http" source played
 // any URL; here an unlisted host is refused, because yt-dlp and ffmpeg would
 // otherwise fetch whatever a user pastes from inside the deployment network
 // (Postgres, the Docker host, cloud metadata endpoints).
-const playableHosts = /(^|\.)(youtube\.com|youtu\.be|soundcloud\.com|bandcamp\.com|twitch\.tv|vimeo\.com|nicovideo\.jp)$/i;
+// yt-dlp follows redirects without re-checking this list, so short-link
+// hosts are only listed when the service runs them and they only redirect
+// into it (youtu.be, on.soundcloud.com). Bilibili's b23.tv stays off until
+// yt-dlp's handling of it has been checked.
+const playableHosts = /(^|\.)(youtube\.com|youtu\.be|soundcloud\.com|bandcamp\.com|twitch\.tv|vimeo\.com|nicovideo\.jp|bilibili\.com|mixcloud\.com)$/i;
+
+// Files uploaded to Discord itself. Only these two exact hosts and only the
+// attachment paths, so the rule can't be stretched to other Discord URLs.
+const discordAttachmentHosts = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
+
+function isDiscordAttachment(url: URL): boolean {
+  return url.protocol === "https:"
+    && discordAttachmentHosts.has(url.hostname.toLowerCase())
+    && url.pathname.startsWith("/attachments/");
+}
 
 export type ResolveTarget =
   | { readonly kind: "url"; readonly target: string }
@@ -92,9 +107,9 @@ export function classifyQuery(query: string): ResolveTarget {
 
   if (parsed && (parsed.protocol === "https:" || parsed.protocol === "http:")) {
     if (metadataOnlyHosts.test(parsed.hostname)) {
-      throw new UnsupportedSourceError("Spotify/Apple Music/Deezer links need the metadata matcher, which the native backend doesn't have yet");
+      throw new UnsupportedSourceError("Spotify/KKBOX/Apple Music/Deezer links need the metadata matcher, which the native backend doesn't have yet");
     }
-    if (!playableHosts.test(parsed.hostname)) {
+    if (!playableHosts.test(parsed.hostname) && !isDiscordAttachment(parsed)) {
       throw new UnsupportedSourceError(`Links from ${parsed.hostname} aren't playable`);
     }
     return { kind: "url", target: parsed.toString() };
