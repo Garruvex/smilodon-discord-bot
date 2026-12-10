@@ -1,7 +1,7 @@
 import type { Decision } from "../decision.js";
 import { retryEncounterId, roundTimerId } from "../ids.js";
 import type { Rejection } from "../rejection.js";
-import { beginEncounter } from "./combat-flow.js";
+import { beginEncounter } from "./encounter-start.js";
 
 // The organizer sets a lost fight aside and plays it again from its start:
 // the party is restored to how it stood when the fight began (HP, resources,

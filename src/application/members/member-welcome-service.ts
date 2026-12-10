@@ -1,9 +1,9 @@
 import { AttachmentBuilder, type GuildMember, type PartialGuildMember } from "discord.js";
+import type { Texts } from "../i18n/texts.js";
 import type { Logger } from "pino";
 
 import type { GuildConfigurationProvider } from "../../config/guild-configuration-provider.js";
 import { textForGuild } from "../i18n/guild-text.js";
-import { renderWelcomeCard } from "../../infrastructure/discord/members/welcome-card-renderer.js";
 
 // Two independent, optional channels — no separate enabled/disabled flag.
 // An unset channel simply means that event doesn't notify; presence of the
@@ -14,6 +14,8 @@ export class MemberWelcomeService {
   public constructor(
     private readonly guildConfigurationProvider: GuildConfigurationProvider,
     private readonly logger: Logger,
+    // Draws the welcome image (infrastructure: welcome-card-renderer.ts).
+    private readonly renderWelcomeCard: (member: GuildMember, text: Texts) => Promise<Buffer>,
   ) {}
 
   public async handleMemberJoin(member: GuildMember): Promise<void> {
@@ -30,7 +32,7 @@ export class MemberWelcomeService {
     }
 
     try {
-      const buffer = await renderWelcomeCard(member, textForGuild(this.guildConfigurationProvider, member.guild.id));
+      const buffer = await this.renderWelcomeCard(member, textForGuild(this.guildConfigurationProvider, member.guild.id));
       const attachment = new AttachmentBuilder(buffer, { name: "welcome.png" });
       await channel.send({ files: [attachment] });
     } catch (error) {

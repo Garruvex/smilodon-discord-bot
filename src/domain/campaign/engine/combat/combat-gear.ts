@@ -5,7 +5,7 @@ import type { CharacterId } from "../../core/ids.js";
 import type { ContentId } from "../../rules/content-id.js";
 import type { Decision } from "../decision.js";
 import type { Rejection } from "../rejection.js";
-import { activeEncounter, withHeroTurn } from "./combat-flow.js";
+import { activeEncounter, withHeroTurn } from "./encounter-queries.js";
 import { declareResolution } from "./resolution.js";
 
 // Items in a fight. Handing an item to a hero in the same zone costs the

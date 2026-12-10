@@ -3,7 +3,7 @@ import { isPresent, type ResolutionState } from "../../combat/combat-state.js";
 import { weaponTargetProblem } from "../../combat/legal-targets.js";
 import { canReact, conditionLookup, hasCondition } from "../../effects/effect-queries.js";
 import type { Decision } from "../decision.js";
-import { activeEncounter } from "./combat-flow.js";
+import { activeEncounter } from "./encounter-queries.js";
 import { declareWeaponAttack } from "./combat-actions.js";
 
 const readied = "condition:readied";

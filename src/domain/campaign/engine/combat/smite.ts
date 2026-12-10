@@ -1,7 +1,7 @@
 import { availableSlots, type CombatantId, type EncounterState, type ResolutionState } from "../../combat/combat-state.js";
 import { deadlineAfter, type Decision } from "../decision.js";
 import type { Rejection } from "../rejection.js";
-import { activeEncounter, isPlayerControlled, mayActFor } from "./combat-flow.js";
+import { activeEncounter, isPlayerControlled, mayActFor } from "./encounter-queries.js";
 import { proceedToEffects } from "./resolution.js";
 
 // Divine Smite (SRD 5.1): unlike Shield, this never changes whether a hit

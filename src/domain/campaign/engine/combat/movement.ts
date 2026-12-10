@@ -8,7 +8,7 @@ import { declareWeaponAttack } from "./combat-actions.js";
 import { takeLegendaryAction } from "./legendary.js";
 import { chooseMonsterPlan } from "../../combat/tactics.js";
 import { advanceTurn, continuePlan, endTurn, playPlan } from "./turn-flow.js";
-import { activeEncounter, isPlayerControlled, mayActFor } from "./combat-flow.js";
+import { activeEncounter, isPlayerControlled, mayActFor } from "./encounter-queries.js";
 
 export const opportunityAttackTimerId = (encounterId: string, combatantId: string): string => `opportunity:${encounterId}:${combatantId}`;
 

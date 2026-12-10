@@ -11,6 +11,8 @@ import { ShuffleCommand } from "./shuffle-command.js";
 import { VolumeCommand } from "./volume-command.js";
 import { QueueCommand } from "./queue-command.js";
 
+import { markReviewedMusicTool } from "../../../../application/chat/tools/reviewed-tools.js";
+
 const registered = new WeakSet<object>();
 // Composition reviews actual command implementations, never a tool name or
 // caller-supplied marker. Adding a binding requires explicit source review.
@@ -26,6 +28,7 @@ export class ReviewedMusicTool implements ChatTool {
     this.parameters = immutableSnapshot(binding.parameters); this.invoke = binding.execute.bind(binding);
     this.outputKind = command instanceof QueueCommand ? "context" : "functional";
     registered.add(this);
+    markReviewedMusicTool(this);
   }
   public static from(command: BotCommand): ReviewedMusicTool | null {
     return command instanceof PlayCommand || command instanceof PauseCommand || command instanceof ResumeCommand || command instanceof StopCommand ||

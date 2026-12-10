@@ -10,16 +10,9 @@ import type {
   MessageContextMenuCommandMetadata,
 } from "./command-metadata.js";
 
-export enum CommandModule {
-  Bootstrap = "bootstrap",
-  Common = "common",
-  Diagnostics = "diagnostics",
-  Music = "music",
-  Birthdays = "birthdays",
-  Reminders = "reminders",
-  Campaign = "campaign",
-  Nsfw = "nsfw",
-}
+// Defined with the access rules that gate it; re-exported here for existing importers.
+export { CommandModule } from "../../domain/access/command-module.js";
+import type { CommandModule } from "../../domain/access/command-module.js";
 
 export enum CommandResponseVisibility {
   Ephemeral = "ephemeral",

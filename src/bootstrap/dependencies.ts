@@ -1,5 +1,5 @@
 import { DeletedMessageMemory } from "../application/memory/deleted-message-memory.js";
-import { DeletedMessageRevocations, type RevocationCleanupStep } from "../application/chat/deleted-message-revocations.js";
+import { DeletedMessageRevocations } from "../application/chat/deleted-message-revocations.js";
 import { GuardedEvaluationContext } from "../application/context/guarded-evaluation-context.js";
 import { guardModelTransport } from "../application/context/guarded-model-transport.js";
 import { guardEmbeddingTransport } from "../application/context/guarded-embedding-transport.js";
@@ -16,13 +16,11 @@ import type { MessageRevocationStore } from "../application/chat/message-revocat
 import type { ProvenanceGraphStore } from "../application/provenance/provenance-graph.js";
 import { ProvenanceShadowWriter, withProvenanceShadow } from "../application/provenance/provenance-shadow.js";
 import { ProvenanceAdmissionGate } from "../application/provenance/provenance-admission.js";
-import { graphArtifactCleanup } from "../application/provenance/provenance-cleanup.js";
 import { emitChatDiagnostic, safeFailure } from "../application/diagnostics/chat-diagnostics.js";
 import type { ConversationEpisodeStore } from "../application/chat/conversation-episode-store.js";
 import { SocialChatEligibility } from "../infrastructure/discord/behaviors/social-chat-eligibility.js";
 import { ChatTurnSupport } from "../infrastructure/discord/behaviors/chat-turn-support.js";
 import { guardedToolResourcePort } from "../application/chat/guarded-tool-gateway.js";
-import { ReviewedMusicTool } from "../infrastructure/discord/commands/music/reviewed-music-tool.js";
 import { conversationConfiguration } from "../application/context/conversation-configuration.js";
 import { withSessionMessageOrigins } from "../application/chat/session-message-origins.js";
 import { isGuardedContext } from "../application/chat/guarded-conversation-context.js";
@@ -35,7 +33,7 @@ import { createCampaignModule, type CampaignModule } from "./campaign-module.js"
 import { CommandDispatcher } from "../application/commands/command-dispatcher.js";
 import { CommandRegistry } from "../application/commands/command-registry.js";
 import type { ApplicationConfiguration } from "../config/configuration.js";
-import { PlaybackService } from "../application/music/playback-service.js";
+import type { PlaybackService } from "../application/music/playback-service.js";
 import type { MusicPlayerGateway } from "../application/music/music-player-gateway.js";
 import type { GuildConfigurationProvider } from "../config/guild-configuration-provider.js";
 import { PingCommand } from "../infrastructure/discord/commands/common/ping-command.js";
@@ -50,7 +48,6 @@ import type { BirthdayStore } from "../application/birthdays/birthday-store.js";
 import { RemindCommand } from "../infrastructure/discord/commands/common/remind-command.js";
 import { ReactionRolesCommand } from "../infrastructure/discord/commands/common/reaction-roles-command.js";
 import { RoleMenuComponentHandler } from "../infrastructure/discord/components/role-menu-component-handler.js";
-import { QueuePageComponentHandler } from "../infrastructure/discord/components/queue-page-component-handler.js";
 import { RoleMenuService } from "../application/roles/role-menu-service.js";
 import type { RoleMenuStore } from "../application/roles/role-menu-store.js";
 import type { ReminderStore } from "../application/reminders/reminder-store.js";
@@ -61,12 +58,6 @@ import { QaCommand } from "../infrastructure/discord/commands/common/qa-command.
 import { CleanCommand } from "../infrastructure/discord/commands/common/clean-command.js";
 import { DiceCommand } from "../infrastructure/discord/commands/common/dice-command.js";
 import { EightBallCommand } from "../infrastructure/discord/commands/common/eightball-command.js";
-import { FiltersCommand } from "../infrastructure/discord/commands/music/filters-command.js";
-import { SaveCommand } from "../infrastructure/discord/commands/music/save-command.js";
-import { SeekCommand } from "../infrastructure/discord/commands/music/seek-command.js";
-import { ReplayCommand } from "../infrastructure/discord/commands/music/replay-command.js";
-import { MoveCommand } from "../infrastructure/discord/commands/music/move-command.js";
-import { PlayNextCommand } from "../infrastructure/discord/commands/music/playnext-command.js";
 import { RandomAnimalFactCommand } from "../infrastructure/discord/commands/image/random-animal-fact-command.js";
 import { FurryReactionCommand } from "../infrastructure/discord/commands/image/furry-reaction-command.js";
 import { BooruSearchCommand } from "../infrastructure/discord/commands/image/booru-search-command.js";
@@ -74,19 +65,6 @@ import { FursuitFurtrackCommand } from "../infrastructure/discord/commands/image
 import { DiagnosticCommand } from "../infrastructure/discord/commands/diagnostics/diagnostic-command.js";
 import { ExplainMessageCommand } from "../infrastructure/discord/commands/diagnostics/explain-message-command.js";
 import { diagnosticStore } from "../application/diagnostics/chat-diagnostics.js";
-import { PauseCommand } from "../infrastructure/discord/commands/music/pause-command.js";
-import { PlayCommand } from "../infrastructure/discord/commands/music/play-command.js";
-import { ResumeCommand } from "../infrastructure/discord/commands/music/resume-command.js";
-import { StopCommand } from "../infrastructure/discord/commands/music/stop-command.js";
-import { SkipCommand } from "../infrastructure/discord/commands/music/skip-command.js";
-import { SkipToCommand } from "../infrastructure/discord/commands/music/skipto-command.js";
-import { QueueCommand } from "../infrastructure/discord/commands/music/queue-command.js";
-import { LoopCommand } from "../infrastructure/discord/commands/music/loop-command.js";
-import { VolumeCommand } from "../infrastructure/discord/commands/music/volume-command.js";
-import { AutoplayCommand } from "../infrastructure/discord/commands/music/autoplay-command.js";
-import { TwentyFourSevenCommand } from "../infrastructure/discord/commands/music/twenty-four-seven-command.js";
-import { ShuffleCommand } from "../infrastructure/discord/commands/music/shuffle-command.js";
-import { PreviousCommand } from "../infrastructure/discord/commands/music/previous-command.js";
 import type { GuildSetupService } from "../application/setup/guild-setup-service.js";
 import { SetupCommand } from "../infrastructure/discord/commands/setup/setup-command.js";
 import { StatusCommand } from "../infrastructure/discord/commands/setup/status-command.js";
@@ -112,12 +90,8 @@ import { ReactionReplyScheduler } from "../infrastructure/discord/behaviors/reac
 import { ChannelEditScheduler } from "../application/concurrency/channel-edit-scheduler.js";
 import type { MessageReactionWatchStore } from "../application/chat/message-reaction-watch.js";
 import { LinkFixBehavior } from "../infrastructure/discord/behaviors/link-fix-behavior.js";
-import { SpamGuardBehavior } from "../infrastructure/discord/behaviors/spam-guard-behavior.js";
-import { TrapChannelBehavior } from "../infrastructure/discord/behaviors/trap-channel-behavior.js";
-import { LinkGuardService } from "../infrastructure/discord/security/link-guard-service.js";
-import { RaidService } from "../infrastructure/discord/security/raid-service.js";
-import { SpamService } from "../infrastructure/discord/security/spam-service.js";
-import { TrapService } from "../infrastructure/discord/security/trap-service.js";
+import type { LinkGuardService } from "../infrastructure/discord/security/link-guard-service.js";
+import type { RaidService } from "../infrastructure/discord/security/raid-service.js";
 import type { ChatProvider } from "../application/chat/chat-provider.js";
 import { OpenAiCompatibleChatProvider } from "../infrastructure/chat/openai-compatible-chat-provider.js";
 import { OpenAiResponsesChatProvider } from "../infrastructure/chat/openai-responses-chat-provider.js";
@@ -139,17 +113,9 @@ import { OpenAiNativeDecisionProvider } from "../infrastructure/chat/openai-nati
 import { contextualDecisionProviders } from "../application/chat/contextual-decision-providers.js";
 import { SimpleParticipationService, selectSimpleRoute } from "../application/chat/simple-decision.js";
 import { characterSettings, characterInactiveReason } from "../application/chat/character-settings.js";
-import { ChatToolRegistry } from "../application/chat/tools/chat-tool-registry.js";
-import { DiscordServerLookupTool } from "../infrastructure/discord/discord-server-lookup-tool.js";
-import { DiceRollTool } from "../application/chat/tools/dice-tool.js";
-import { EightBallTool } from "../application/chat/tools/eightball-tool.js";
-import { BooruSearchTool } from "../application/chat/tools/booru-search-tool.js";
-import { MemoryLookupTool } from "../application/chat/tools/memory-lookup-tool.js";
-import { BirthdayLookupTool } from "../application/chat/tools/birthday-lookup-tool.js";
-import { BirthdaySetTool } from "../application/chat/tools/birthday-set-tool.js";
-import { BirthdayMemberSetTool } from "../application/chat/tools/birthday-member-set-tool.js";
-import { ReadLinkTool } from "../application/chat/tools/read-link-tool.js";
-import { GenerateSelfImageTool } from "../application/chat/tools/generate-self-image-tool.js";
+import { createChatToolRegistry, createRevocationCleanupSteps } from "./chat-module.js";
+import { registerMusicCommands } from "./music-module.js";
+import { registerSecurityBehaviors } from "./security-module.js";
 import { CachingEmbeddingsClient } from "../application/chat/caching-embeddings-client.js";
 import { RelevantExampleExchangeSelector } from "../application/chat/example-exchange-selector.js";
 import { RelevantPersonaLoreSelector } from "../application/chat/persona-lore-selector.js";
@@ -172,6 +138,7 @@ import type { AuditLogService } from "../application/audit/audit-log-service.js"
 import { MemberProfileService } from "../application/members/member-profile-service.js";
 import type { EmbeddingsClient } from "../application/chat/embeddings-client.js";
 import { defaultTraceRetention, FileMemoryRelevanceTraceCollector } from "../infrastructure/persistence/file-memory-relevance-trace-collector.js";
+import { downloadAttachment } from "../infrastructure/discord/attachment-download.js";
 
 // Shape common to both configuration.chat and configuration.utilityChat —
 // summaryModels is optional here since only `chat` carries it (utilityChat
@@ -443,27 +410,7 @@ export function registerCommands(
   commandRegistry.register(new FurryReactionCommand("bulge", "Gets a random bulge image. NSFW.", "✋🦝🤚", "OwO whats this? *notices bulge*", "🦦", true));
   commandRegistry.register(new FurryReactionCommand("butts", "Gets a random butt image. NSFW.", "🍑", "butttttttttt", "🍑🍑🍑", true));
   commandRegistry.register(new BooruSearchCommand("e621", "#09CDE2", true));
-  const playbackService = new PlaybackService(musicPlayerGateway);
-  commandRegistry.register(new PlayCommand(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new PlayNextCommand(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new PauseCommand(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new ResumeCommand(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new StopCommand(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new SkipCommand(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new SkipToCommand(playbackService));
-  commandRegistry.register(new PreviousCommand(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new ShuffleCommand(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new QueueCommand(playbackService, guildConfigurationProvider));
-  componentRegistry.register(new QueuePageComponentHandler(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new LoopCommand(playbackService));
-  commandRegistry.register(new VolumeCommand(playbackService, guildConfigurationProvider));
-  commandRegistry.register(new AutoplayCommand(playbackService));
-  commandRegistry.register(new TwentyFourSevenCommand(playbackService));
-  commandRegistry.register(new FiltersCommand(playbackService));
-  commandRegistry.register(new SaveCommand(playbackService));
-  commandRegistry.register(new SeekCommand(playbackService));
-  commandRegistry.register(new ReplayCommand(playbackService));
-  commandRegistry.register(new MoveCommand(playbackService));
+  const playbackService = registerMusicCommands(commandRegistry, componentRegistry, musicPlayerGateway, guildConfigurationProvider);
 
   const accessPolicyService = new AccessPolicyService(
     configuration,
@@ -537,6 +484,7 @@ export function registerCommands(
     personaBundleCompiler,
     embeddingsClient,
     logger.child({ component: "guild-assets" }),
+    downloadAttachment,
   );
   const personaDriftStore = new PersonaDriftStore(
     configuration.runtimeDataDirectory,
@@ -723,30 +671,7 @@ export function createDependencies(
   // that sets `toolBinding` (see command.ts) is automatically offered to the
   // model, so a command's LLM exposure has one source of truth — the
   // command file itself — instead of a second array to keep in sync here.
-  const commandToolBindings = commandRegistry.getAll().flatMap((command) =>
-    command.toolBinding ? [ReviewedMusicTool.from(command) ?? command.toolBinding] : []);
-  const chatToolRegistry = new ChatToolRegistry([
-    new DiceRollTool(),
-    new EightBallTool(),
-    new BooruSearchTool(),
-    new MemoryLookupTool(memoryEngine),
-    new DiscordServerLookupTool(discordClient, guildConfigurationProvider),
-    new BirthdayLookupTool(birthdayStore, guildConfigurationProvider),
-    new BirthdaySetTool(birthdayStore, guildConfigurationProvider),
-    new BirthdayMemberSetTool(birthdayStore, guildConfigurationProvider, async (guildId, userId) => {
-      const guild = discordClient.guilds.cache.get(guildId);
-      if (!guild) return null;
-      const member = await guild.members.fetch({ user: userId, force: true }).catch(() => null);
-      return member ? [...member.roles.cache.keys()] : null;
-    }),
-    new ReadLinkTool(),
-    // Needs a real ChatProvider to make its own isolated image-generation
-    // request (see ChatProvider.generateReferenceImage) — omitted entirely
-    // when no chat provider is configured, same as chatConversationService
-    // below being skipped in that case.
-    ...(chatProvider ? [new GenerateSelfImageTool(guildAssetStore, guildConfigurationProvider, chatProvider)] : []),
-    ...commandToolBindings,
-  ]);
+  const chatToolRegistry = createChatToolRegistry({ commandRegistry, discordClient, guildConfigurationProvider, birthdayStore, memoryEngine, guildAssetStore, chatProvider });
   settingsEngine.bindChatToolRegistry(chatToolRegistry);
   const structuredUtility = utilityProvider?.generateCharacterData ? { generateCharacterData: utilityProvider.generateCharacterData.bind(utilityProvider) } : null;
   const structuredReply = chatProvider?.generateCharacterData ? { generateCharacterData: chatProvider.generateCharacterData.bind(chatProvider) } : null;
@@ -931,15 +856,7 @@ export function createDependencies(
     guildConfigurationProvider,
     logger.child({ component: "reaction-arm" }),
   ));
-  const linkGuardService = new LinkGuardService(guildConfigurationProvider, logger.child({ component: "link-guard" }));
-  behaviorRegistry.register(new SpamGuardBehavior(
-    new SpamService(guildConfigurationProvider, logger.child({ component: "spam-guard" })),
-    linkGuardService,
-  ));
-  behaviorRegistry.register(new TrapChannelBehavior(
-    guildConfigurationProvider,
-    new TrapService(guildConfigurationProvider, logger.child({ component: "trap-channel" })),
-  ));
+  const { linkGuardService, raidService } = registerSecurityBehaviors(behaviorRegistry, guildConfigurationProvider, logger);
   behaviorRegistry.register(new LinkFixBehavior(
     guildConfigurationProvider,
     logger.child({ component: "link-fix" }),
@@ -952,23 +869,8 @@ export function createDependencies(
   // `chat.honourDeletedSources: false` in older profiles is still read but no longer turns this off.
   const honoursDeletedSources = (): boolean => true;
   // What a revoked message's cleanup removes. The session-aware origin store also clears in-memory proofs.
-  const revocationCleanupSteps: RevocationCleanupStep[] = [
-    { name: "memories", run: (guildId, channelId, messageIds): Promise<number> => memoryRepository.forgetCitingMessages({ guildId, channelId, messageIds }) },
-    { name: "origins", run: (guildId, channelId, messageIds): Promise<number> => withSessionMessageOrigins(messageOriginStore).forgetCitingMessages({ guildId, channelId, messageIds }) },
-    // Deleting the job row stops a worker already holding it; waiting on each member's queue then
-    // makes sure no such worker is still running when this pass completes.
-    { name: "extraction jobs", run: async (guildId, channelId, messageIds): Promise<number> => {
-      const subjects = await personalMemoryExtractionQueueStore.deleteCitingMessages(guildId, channelId, messageIds);
-      for (const subjectId of subjects) await personalMemoryExtractionQueueStore.runForSubject(guildId, subjectId, () => Promise.resolve());
-      return subjects.length;
-    } },
-    { name: "persona drift", run: (guildId, channelId, messageIds): Promise<number> => personaDriftStore.forgetCitingMessages(guildId, channelId, messageIds) },
-    ...(relevanceTraceCollector ? [{ name: "relevance traces", run: (guildId: string, channelId: string, messageIds: readonly string[]): Promise<number> =>
-      relevanceTraceCollector.forgetCitingMessages(guildId, channelId, messageIds) }] : []),
-    // Artifacts whose ancestry only the graph holds: their proofs cite no revoked message to find them by.
-    ...(provenanceGraphStore ? [graphArtifactCleanup({ memories: memoryRepository,
-      forgetDrift: (guildId, channelId, versions) => personaDriftStore.forgetVersions(guildId, channelId, versions) })] : []),
-  ];
+  const revocationCleanupSteps = createRevocationCleanupSteps({ memoryRepository, messageOriginStore, personalMemoryExtractionQueueStore, personaDriftStore,
+    relevanceTraceCollector, ...(provenanceGraphStore ? { provenanceGraphStore } : {}) });
   if (messageRevocationStore) {
     relevanceTraceCollector?.bindRevocations(messageRevocationStore);
     channelSummaryScheduler?.bindRevocations(async (guildId, channelId, messageIds) =>
@@ -1000,7 +902,7 @@ export function createDependencies(
       steps: revocationCleanupSteps, logger: logger.child({ component: "deleted-messages" }),
       ...(provenanceGraphStore ? { descendants: (guildId: string, channelId: string, messageIds: readonly string[]) => provenanceGraphStore.currentDescendants(guildId, channelId, messageIds) } : {}) }) } : {}),
     chatConversationService,
-    raidService: new RaidService(guildConfigurationProvider, logger.child({ component: "raid-guard" })),
+    raidService,
     linkGuardService,
   };
 }

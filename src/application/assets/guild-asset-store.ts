@@ -29,6 +29,14 @@ export class GuildAssetError extends Error {
   }
 }
 
+// How the store gets an upload's bytes (infrastructure/discord/attachment-download.ts).
+export type AttachmentDownload = { readonly kind: "ok"; readonly data: Buffer } | { readonly kind: "httpError"; readonly status: number } | { readonly kind: "tooLarge" };
+export type AttachmentDownloader = (url: string, maxBytes: number) => Promise<AttachmentDownload>;
+
+const imageMaxBytes = 8 * 1024 * 1024;
+const examplesMaxBytes = 128 * 1024;
+const imageExtensions = [".png", ".jpg", ".webp", ".gif"];
+
 const allowedTypes = new Map([
   ["image/png", ".png"],
   ["image/jpeg", ".jpg"],
@@ -49,70 +57,85 @@ export class GuildAssetStore {
     // default; see example-exchange-selector.ts).
     private readonly embeddingsClient: EmbeddingsClient | null = null,
     private readonly logger: Logger | null = null,
+    private readonly downloadAttachment: AttachmentDownloader | null = null,
   ) {}
 
-  public async saveIdleImage(guildId: string, attachment: Attachment): Promise<string> {
-    const extension = attachment.contentType ? allowedTypes.get(attachment.contentType) : undefined;
-    if (!extension) throw new Error("Idle image must be a PNG, JPEG, WebP, or GIF file.");
-    if (attachment.size > 8 * 1024 * 1024) throw new Error("Idle image must be 8 MB or smaller.");
+  // The bytes of an upload, or the caller's error for a failed or oversized download.
+  private async download(attachment: Attachment, maxBytes: number, failed: (status: number) => Error, tooLarge: () => Error): Promise<Buffer> {
+    if (!this.downloadAttachment) throw new Error("Attachment downloads are not configured.");
+    const result = await this.downloadAttachment(attachment.url, maxBytes);
+    if (result.kind === "httpError") throw failed(result.status);
+    if (result.kind === "tooLarge") throw tooLarge();
+    return result.data;
+  }
 
-    const response = await fetch(attachment.url, { signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) throw new Error(`Discord image download failed with HTTP ${response.status}.`);
-    const data = Buffer.from(await response.arrayBuffer());
-    if (data.length > 8 * 1024 * 1024) throw new Error("Downloaded idle image exceeded 8 MB.");
-
+  // Writes a guild's file through a temporary name, so a reader never sees half of it.
+  private async writeGuildFile(guildId: string, name: string, data: Buffer | string): Promise<{ relativePath: string; directory: string }> {
     const relativeDirectory = `guild-assets/${guildId}`;
     const directory = resolve(this.runtimeDirectory, relativeDirectory);
     await mkdir(directory, { recursive: true });
-    const target = resolve(directory, `idle${extension}`);
+    const target = resolve(directory, name);
     const temporary = `${target}.tmp`;
-    await writeFile(temporary, data);
+    await (typeof data === "string" ? writeFile(temporary, data, "utf8") : writeFile(temporary, data));
     await rename(temporary, target);
+    return { relativePath: `${relativeDirectory}/${name}`, directory };
+  }
 
-    for (const oldExtension of [".png", ".jpg", ".webp", ".gif"]) {
-      if (oldExtension !== extension) await rm(resolve(directory, `idle${oldExtension}`), { force: true });
+  // A stored image under one base name, replacing the same image saved earlier in another format.
+  private async saveImage(guildId: string, attachment: Attachment, baseName: string, label: string): Promise<string> {
+    const extension = attachment.contentType ? allowedTypes.get(attachment.contentType) : undefined;
+    if (!extension) throw new Error(`${label} must be a PNG, JPEG, WebP, or GIF file.`);
+    if (attachment.size > imageMaxBytes) throw new Error(`${label} must be 8 MB or smaller.`);
+    const data = await this.download(attachment, imageMaxBytes,
+      (status) => new Error(`Discord image download failed with HTTP ${status}.`),
+      () => new Error(`Downloaded ${label.charAt(0).toLowerCase()}${label.slice(1)} exceeded 8 MB.`));
+    const { relativePath, directory } = await this.writeGuildFile(guildId, `${baseName}${extension}`, data);
+    for (const oldExtension of imageExtensions) {
+      if (oldExtension !== extension) await rm(resolve(directory, `${baseName}${oldExtension}`), { force: true });
     }
-    return `${relativeDirectory}/idle${extension}`;
+    return relativePath;
+  }
+
+  // Only files under guild-assets are ever removed or read.
+  private assetTarget(asset: string): string | null {
+    const target = resolve(this.runtimeDirectory, asset);
+    const root = resolve(this.runtimeDirectory, "guild-assets");
+    return target.startsWith(`${root}\\`) || target.startsWith(`${root}/`) ? target : null;
+  }
+
+  // A Markdown upload's trimmed text, checked for extension, size and emptiness.
+  private async readMarkdownUpload(attachment: Attachment, maxBytes: number, what: string, sizeLabel: string, downloadedLabel: string, failedLabel: string): Promise<string> {
+    // Discord may report Markdown attachments as application/octet-stream.
+    // The extension, bounded download size, and decoded non-empty text are the
+    // dependable validation signals here.
+    if (!attachment.name.toLowerCase().endsWith(".md")) throw new GuildAssetError(`${what} must be uploaded as a Markdown (.md) file.`);
+    if (attachment.size > maxBytes) throw new GuildAssetError(`${what} must be ${sizeLabel} or smaller.`);
+    const data = await this.download(attachment, maxBytes,
+      (status) => new GuildAssetError(`Discord ${failedLabel} download failed with HTTP ${status}.`),
+      () => new GuildAssetError(`Downloaded ${downloadedLabel} exceeded ${sizeLabel}.`));
+    const content = data.toString("utf8").trim();
+    if (!content) throw new GuildAssetError(`${what} cannot be empty.`);
+    return content;
+  }
+
+  public async saveIdleImage(guildId: string, attachment: Attachment): Promise<string> {
+    return this.saveImage(guildId, attachment, "idle", "Idle image");
   }
 
   public async removeIdleImage(asset: string | null): Promise<void> {
     if (!asset || !extname(asset)) return;
-    const target = resolve(this.runtimeDirectory, asset);
-    const root = resolve(this.runtimeDirectory, "guild-assets");
-    if (!target.startsWith(`${root}\\`) && !target.startsWith(`${root}/`)) return;
-    await rm(target, { force: true });
+    const target = this.assetTarget(asset);
+    if (target) await rm(target, { force: true });
   }
 
   public async saveSelfReferenceImage(guildId: string, attachment: Attachment): Promise<string> {
-    const extension = attachment.contentType ? allowedTypes.get(attachment.contentType) : undefined;
-    if (!extension) throw new Error("Self-reference image must be a PNG, JPEG, WebP, or GIF file.");
-    if (attachment.size > 8 * 1024 * 1024) throw new Error("Self-reference image must be 8 MB or smaller.");
-
-    const response = await fetch(attachment.url, { signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) throw new Error(`Discord image download failed with HTTP ${response.status}.`);
-    const data = Buffer.from(await response.arrayBuffer());
-    if (data.length > 8 * 1024 * 1024) throw new Error("Downloaded self-reference image exceeded 8 MB.");
-
-    const relativeDirectory = `guild-assets/${guildId}`;
-    const directory = resolve(this.runtimeDirectory, relativeDirectory);
-    await mkdir(directory, { recursive: true });
-    const target = resolve(directory, `self-reference${extension}`);
-    const temporary = `${target}.tmp`;
-    await writeFile(temporary, data);
-    await rename(temporary, target);
-
-    for (const oldExtension of [".png", ".jpg", ".webp", ".gif"]) {
-      if (oldExtension !== extension) await rm(resolve(directory, `self-reference${oldExtension}`), { force: true });
-    }
-    return `${relativeDirectory}/self-reference${extension}`;
+    return this.saveImage(guildId, attachment, "self-reference", "Self-reference image");
   }
 
   public async removeSelfReferenceImage(asset: string | null): Promise<void> {
     if (!asset || !extname(asset)) return;
-    const target = resolve(this.runtimeDirectory, asset);
-    const root = resolve(this.runtimeDirectory, "guild-assets");
-    if (!target.startsWith(`${root}\\`) && !target.startsWith(`${root}/`)) return;
-    await rm(target, { force: true });
+    const target = this.assetTarget(asset);
+    if (target) await rm(target, { force: true });
   }
 
   // Generic byte-reader for assets a tool needs to load at call time (e.g. the
@@ -122,9 +145,8 @@ export class GuildAssetStore {
   // these are our own files, written by saveSelfReferenceImage above, which
   // already validated the content type at upload time.
   public async readAsset(assetPath: string): Promise<{ data: Buffer; contentType: string } | null> {
-    const target = resolve(this.runtimeDirectory, assetPath);
-    const root = resolve(this.runtimeDirectory, "guild-assets");
-    if (!target.startsWith(`${root}\\`) && !target.startsWith(`${root}/`)) return null;
+    const target = this.assetTarget(assetPath);
+    if (!target) return null;
     const extension = extname(assetPath).toLowerCase();
     const contentType = [...allowedTypes.entries()].find(([, ext]) => ext === extension)?.[0];
     if (!contentType) return null;
@@ -139,30 +161,10 @@ export class GuildAssetStore {
     guildId: string,
     attachment: Attachment,
   ): Promise<{ assetPath: string; loreHeadings: readonly string[] }> {
-    // Discord may report Markdown attachments as application/octet-stream.
-    // The extension, bounded download size, and decoded non-empty text are the
-    // dependable validation signals here.
-    if (!attachment.name.toLowerCase().endsWith(".md")) {
-      throw new GuildAssetError("Chatbot personality must be uploaded as a Markdown (.md) file.");
-    }
-    if (attachment.size > personalityUploadMaxBytes) throw new GuildAssetError("Chatbot personality must be 64 KB or smaller.");
-
-    const response = await fetch(attachment.url, { signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) throw new GuildAssetError(`Discord personality download failed with HTTP ${response.status}.`);
-    const data = Buffer.from(await response.arrayBuffer());
-    if (data.length > personalityUploadMaxBytes) throw new GuildAssetError("Downloaded personality exceeded 64 KB.");
-    const content = data.toString("utf8").trim();
-    if (!content) throw new GuildAssetError("Chatbot personality cannot be empty.");
-
-    const relativeDirectory = `guild-assets/${guildId}`;
-    const directory = resolve(this.runtimeDirectory, relativeDirectory);
-    await mkdir(directory, { recursive: true });
-    const target = resolve(directory, "personality.md");
-    const temporary = `${target}.tmp`;
-    await writeFile(temporary, `${content}\n`, "utf8");
-    await rename(temporary, target);
+    const content = await this.readMarkdownUpload(attachment, personalityUploadMaxBytes, "Chatbot personality", "64 KB", "personality", "personality");
+    const { relativePath, directory } = await this.writeGuildFile(guildId, "personality.md", `${content}\n`);
     const loreHeadings = await this.compilePersonalityBundle(directory, guildId, content);
-    return { assetPath: `${relativeDirectory}/personality.md`, loreHeadings };
+    return { assetPath: relativePath, loreHeadings };
   }
 
   // Best-effort — a compilation failure must never fail the upload itself,
@@ -196,38 +198,19 @@ export class GuildAssetStore {
 
   public async removePersonality(asset: string | null): Promise<void> {
     if (!asset) return;
-    const target = resolve(this.runtimeDirectory, asset);
-    const root = resolve(this.runtimeDirectory, "guild-assets");
-    if (!target.startsWith(`${root}\\`) && !target.startsWith(`${root}/`)) return;
+    const target = this.assetTarget(asset);
+    if (!target) return;
     await rm(target, { force: true });
     await rm(`${target.slice(0, -".md".length)}.bundle.json`, { force: true });
   }
 
   public async saveExamples(guildId: string, attachment: Attachment): Promise<string> {
-    if (!attachment.name.toLowerCase().endsWith(".md")) {
-      throw new GuildAssetError("Chatbot examples must be uploaded as a Markdown (.md) file.");
-    }
-    if (attachment.size > 128 * 1024) throw new GuildAssetError("Chatbot examples must be 128 KB or smaller.");
-
-    const response = await fetch(attachment.url, { signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) throw new GuildAssetError(`Discord examples download failed with HTTP ${response.status}.`);
-    const data = Buffer.from(await response.arrayBuffer());
-    if (data.length > 128 * 1024) throw new GuildAssetError("Downloaded examples file exceeded 128 KB.");
-    const content = data.toString("utf8").trim();
-    if (!content) throw new GuildAssetError("Chatbot examples cannot be empty.");
-
+    const content = await this.readMarkdownUpload(attachment, examplesMaxBytes, "Chatbot examples", "128 KB", "examples file", "examples");
     const parsed = parseExampleExchanges(content);
     if ("error" in parsed) throw new GuildAssetError(parsed.error);
-
-    const relativeDirectory = `guild-assets/${guildId}`;
-    const directory = resolve(this.runtimeDirectory, relativeDirectory);
-    await mkdir(directory, { recursive: true });
-    const target = resolve(directory, "examples.md");
-    const temporary = `${target}.tmp`;
-    await writeFile(temporary, `${content}\n`, "utf8");
-    await rename(temporary, target);
+    const { relativePath, directory } = await this.writeGuildFile(guildId, "examples.md", `${content}\n`);
     await this.embedExamplesBundle(directory, guildId, content);
-    return `${relativeDirectory}/examples.md`;
+    return relativePath;
   }
 
   // Best-effort — an embedding failure must never fail the upload itself, it
@@ -253,9 +236,8 @@ export class GuildAssetStore {
 
   public async removeExamples(asset: string | null): Promise<void> {
     if (!asset) return;
-    const target = resolve(this.runtimeDirectory, asset);
-    const root = resolve(this.runtimeDirectory, "guild-assets");
-    if (!target.startsWith(`${root}\\`) && !target.startsWith(`${root}/`)) return;
+    const target = this.assetTarget(asset);
+    if (!target) return;
     await rm(target, { force: true });
     await rm(`${target.slice(0, -".md".length)}.bundle.json`, { force: true });
   }

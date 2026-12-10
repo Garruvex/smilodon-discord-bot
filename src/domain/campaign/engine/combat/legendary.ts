@@ -6,7 +6,7 @@ import { legendaryActionsKey } from "../../rules/traits.js";
 import type { Decision } from "../decision.js";
 import { distanceBetween } from "../../combat/positioning.js";
 import { declareAreaAttack, declareWeaponAttack } from "./combat-actions.js";
-import { activeEncounter } from "./combat-flow.js";
+import { activeEncounter } from "./encounter-queries.js";
 
 // Declares one legendary attack if any monster can make one now; true when it did (the turn
 // then waits for the attack to finish, and asks again). Each monster acts once per turn's end,

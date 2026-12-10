@@ -11,6 +11,7 @@ import { parsePersonaBundle } from "../../src/application/chat/persona-bundle.js
 import { parseExampleExchangeBundle } from "../../src/application/chat/example-exchange-bundle.js";
 import type { ChatProvider } from "../../src/application/chat/chat-provider.js";
 import type { EmbeddingsClient } from "../../src/application/chat/embeddings-client.js";
+import { downloadAttachment } from "../../src/infrastructure/discord/attachment-download.js";
 
 const guildId = "123456789012345678";
 const temporaryDirectories: string[] = [];
@@ -59,7 +60,7 @@ describe("GuildAssetStore.savePersonality", () => {
       reply: () => Promise.reject(new Error("not used")),
       compilePersonaBundle: () => Promise.resolve([1]),
     };
-    const store = new GuildAssetStore(runtimeDirectory, new PersonaBundleCompiler(provider, null));
+    const store = new GuildAssetStore(runtimeDirectory, new PersonaBundleCompiler(provider, null), null, null, downloadAttachment);
 
     const { loreHeadings } = await store.savePersonality(guildId, personalityAttachment());
 
@@ -79,7 +80,7 @@ describe("GuildAssetStore.savePersonality", () => {
       reply: () => Promise.reject(new Error("not used")),
       compilePersonaBundle: () => Promise.reject(new Error("provider unavailable")),
     };
-    const store = new GuildAssetStore(runtimeDirectory, new PersonaBundleCompiler(provider, null));
+    const store = new GuildAssetStore(runtimeDirectory, new PersonaBundleCompiler(provider, null), null, null, downloadAttachment);
 
     const { assetPath, loreHeadings } = await store.savePersonality(guildId, personalityAttachment());
 
@@ -101,6 +102,9 @@ describe("GuildAssetStore.savePersonality", () => {
     const store = new GuildAssetStore(
       runtimeDirectory,
       new PersonaBundleCompiler(provider, { embed, modelId: "test-model" }),
+      null,
+      null,
+      downloadAttachment,
     );
     await store.savePersonality(guildId, personalityAttachment());
     expect(embed).toHaveBeenCalledTimes(1);
@@ -116,7 +120,7 @@ describe("GuildAssetStore.savePersonality", () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "guild-asset-store-"));
     temporaryDirectories.push(runtimeDirectory);
     stubDownload("## Voice\nAlways playful.");
-    const store = new GuildAssetStore(runtimeDirectory);
+    const store = new GuildAssetStore(runtimeDirectory, null, null, null, downloadAttachment);
 
     await store.savePersonality(guildId, personalityAttachment());
 
@@ -131,7 +135,7 @@ describe("GuildAssetStore.saveExamples", () => {
     temporaryDirectories.push(runtimeDirectory);
     stubDownload("### Example\nTags: greeting\nUser: hi\nCharacter: hey there");
     const embeddingsClient: EmbeddingsClient = { embed: () => Promise.resolve([1, 0]), modelId: "test-model" };
-    const store = new GuildAssetStore(runtimeDirectory, null, embeddingsClient);
+    const store = new GuildAssetStore(runtimeDirectory, null, embeddingsClient, null, downloadAttachment);
 
     await store.saveExamples(guildId, examplesAttachment());
 
@@ -146,7 +150,7 @@ describe("GuildAssetStore.saveExamples", () => {
     temporaryDirectories.push(runtimeDirectory);
     stubDownload("### Example\nTags: greeting\nUser: hi\nCharacter: hey there");
     const embeddingsClient: EmbeddingsClient = { embed: () => Promise.reject(new Error("down")), modelId: "test-model" };
-    const store = new GuildAssetStore(runtimeDirectory, null, embeddingsClient);
+    const store = new GuildAssetStore(runtimeDirectory, null, embeddingsClient, null, downloadAttachment);
 
     const asset = await store.saveExamples(guildId, examplesAttachment());
 
@@ -161,7 +165,7 @@ describe("GuildAssetStore.saveExamples", () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "guild-asset-store-"));
     temporaryDirectories.push(runtimeDirectory);
     stubDownload("### Example\nTags: greeting\nUser: hi\nCharacter: hey there");
-    const store = new GuildAssetStore(runtimeDirectory);
+    const store = new GuildAssetStore(runtimeDirectory, null, null, null, downloadAttachment);
 
     await store.saveExamples(guildId, examplesAttachment());
 
@@ -175,7 +179,7 @@ describe("GuildAssetStore self-reference image", () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "guild-asset-store-"));
     temporaryDirectories.push(runtimeDirectory);
     stubImageDownload();
-    const store = new GuildAssetStore(runtimeDirectory);
+    const store = new GuildAssetStore(runtimeDirectory, null, null, null, downloadAttachment);
 
     const assetPath = await store.saveSelfReferenceImage(guildId, imageAttachment());
     expect(assetPath).toBe(`guild-assets/${guildId}/self-reference.png`);
@@ -192,7 +196,7 @@ describe("GuildAssetStore self-reference image", () => {
   it("rejects an unsupported content type", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "guild-asset-store-"));
     temporaryDirectories.push(runtimeDirectory);
-    const store = new GuildAssetStore(runtimeDirectory);
+    const store = new GuildAssetStore(runtimeDirectory, null, null, null, downloadAttachment);
 
     await expect(store.saveSelfReferenceImage(guildId, imageAttachment({ contentType: "application/pdf" })))
       .rejects.toThrow(/PNG, JPEG, WebP, or GIF/);
@@ -201,7 +205,7 @@ describe("GuildAssetStore self-reference image", () => {
   it("rejects an attachment over the size cap", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "guild-asset-store-"));
     temporaryDirectories.push(runtimeDirectory);
-    const store = new GuildAssetStore(runtimeDirectory);
+    const store = new GuildAssetStore(runtimeDirectory, null, null, null, downloadAttachment);
 
     await expect(store.saveSelfReferenceImage(guildId, imageAttachment({ size: 9 * 1024 * 1024 })))
       .rejects.toThrow(/8 MB/);
@@ -210,7 +214,7 @@ describe("GuildAssetStore self-reference image", () => {
   it("replaces a stale extension when the content type changes on re-upload", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "guild-asset-store-"));
     temporaryDirectories.push(runtimeDirectory);
-    const store = new GuildAssetStore(runtimeDirectory);
+    const store = new GuildAssetStore(runtimeDirectory, null, null, null, downloadAttachment);
 
     stubImageDownload();
     await store.saveSelfReferenceImage(guildId, imageAttachment());
@@ -228,7 +232,7 @@ describe("GuildAssetStore self-reference image", () => {
   it("readAsset refuses a path outside the guild-assets root", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "guild-asset-store-"));
     temporaryDirectories.push(runtimeDirectory);
-    const store = new GuildAssetStore(runtimeDirectory);
+    const store = new GuildAssetStore(runtimeDirectory, null, null, null, downloadAttachment);
 
     expect(await store.readAsset("../outside.png")).toBeNull();
     expect(await store.readAsset(`guild-assets/${guildId}/self-reference.png`)).toBeNull();

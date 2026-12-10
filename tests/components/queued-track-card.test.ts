@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { en } from "../../src/application/i18n/messages/en.js";
 import { buildTexts, type Texts } from "../../src/application/i18n/texts.js";
-import { createQueuedTrackCard } from "../../src/infrastructure/discord/music/queued-track-card.js";
+import { createQueuedTrackCard } from "../../src/application/control-panel/queued-track-card.js";
 import type { EnqueueResult } from "../../src/domain/music/music-track.js";
 
 function result(overrides: Partial<EnqueueResult> = {}): EnqueueResult {

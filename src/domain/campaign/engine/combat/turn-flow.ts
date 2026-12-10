@@ -15,7 +15,9 @@ import { applyHealing } from "./damage.js";
 import { takeLegendaryAction } from "./legendary.js";
 import { startMove } from "./movement.js";
 import { isProtected, stabilize } from "./death-saves.js";
-import { activeEncounter, currentOf, endIfDecided, isPlayerControlled } from "./combat-flow.js";
+import { activeEncounter, currentOf, isPlayerControlled, turnTimerId } from "./encounter-queries.js";
+import { endIfDecided } from "./encounter-lifecycle.js";
+export { turnTimerId } from "./encounter-queries.js";
 
 // A chain of engine-played turns (monsters, autopilot, skipped heroes) must
 // stop at a player's turn or a roll; this guards against an engine bug
@@ -308,6 +310,3 @@ export function turnTimerExpired(decision: Decision, encounterId: string, turnNu
   return null;
 }
 
-export function turnTimerId(encounterId: string, turnNumber: number): string {
-  return `turn:${encounterId}:${turnNumber}`;
-}

@@ -1,4 +1,4 @@
-import { fetchBooruPost, type BooruSite } from "../../../infrastructure/booru/booru-client.js";
+import type { BooruClient, BooruSite } from "./ports.js";
 import type { ChatTool, ChatToolContext, ChatToolResult } from "./chat-tool.js";
 import { SocialOutputSuppressed } from "../message-origin-store.js";
 
@@ -37,6 +37,8 @@ export function hasExcludedBooruTag(post: { readonly tags: Readonly<Record<strin
 }
 
 export class BooruSearchTool implements ChatTool<BooruSearchToolArgs> {
+  public constructor(private readonly client: BooruClient) {}
+
   public readonly name = "search_booru";
   public readonly description =
     "Searches e621/e926 for a furry-art image by tags (e.g. \"wolf solo\", an artist name, a species). " +
@@ -63,7 +65,7 @@ export class BooruSearchTool implements ChatTool<BooruSearchToolArgs> {
     const orderTag = orderTags[args.order ?? "random"];
     const tags = booruSearchTags(args.query, orderTag);
     try {
-      const post = await fetchBooruPost(site, tags, ctx.signal);
+      const post = await this.client.fetchPost(site, tags, ctx.signal);
       await ctx.beforeModelAttempt?.(); ctx.signal?.throwIfAborted();
       if (!post || hasExcludedBooruTag(post)) return { content: "No results found for that search." };
       return {

@@ -1,7 +1,7 @@
 import { EmbedBuilder } from "discord.js";
 
-import { texts, type Texts } from "../../../application/i18n/texts.js";
-import type { EnqueueResult } from "../../../domain/music/music-track.js";
+import { texts, type Texts } from "../i18n/texts.js";
+import type { EnqueueResult } from "../../domain/music/music-track.js";
 
 export const queuedTrackCardLifetimeMs = 30_000;
 export const failedMusicRequestLifetimeMs = 15_000;

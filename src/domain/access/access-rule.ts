@@ -1,5 +1,5 @@
 import type { GuildConfiguration } from "../../config/guild-configuration.js";
-import type { CommandModule } from "../../application/commands/command.js";
+import type { CommandModule } from "./command-module.js";
 import type { AccessDecision } from "./access-decision.js";
 import type { CommandAccessPolicy } from "./access-policy.js";
 

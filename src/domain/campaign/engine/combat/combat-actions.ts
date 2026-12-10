@@ -10,7 +10,7 @@ import type { AreaAttack } from "../../rules/traits.js";
 import type { Decision } from "../decision.js";
 import type { Rejection } from "../rejection.js";
 import { declareResolution } from "./resolution.js";
-import { activeEncounter } from "./combat-flow.js";
+import { activeEncounter } from "./encounter-queries.js";
 
 export const noCost: ActionCost = { action: false, bonusAction: false, reaction: false, spellSlot: null, featureUse: null };
 

@@ -19,7 +19,7 @@ import type { GuildConfigurationProvider } from "../../../../config/guild-config
 import {
   createQueuedTrackCard,
   queuedTrackCardLifetimeMs,
-} from "../../music/queued-track-card.js";
+} from "../../../../application/control-panel/queued-track-card.js";
 
 interface PlayMusicToolArgs {
   query: string;

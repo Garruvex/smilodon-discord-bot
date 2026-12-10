@@ -7,14 +7,13 @@ import { GenerateSelfImageTool } from "./tools/generate-self-image-tool.js";
 import { BirthdaySetTool } from "./tools/birthday-set-tool.js";
 import { BirthdayMemberSetTool } from "./tools/birthday-member-set-tool.js";
 import { BooruSearchTool } from "./tools/booru-search-tool.js";
-import { DiscordServerLookupTool } from "../../infrastructure/discord/discord-server-lookup-tool.js";
 import type { ChatTool, ChatToolContext, ChatToolResult } from "./tools/chat-tool.js";
 import type { ChatToolRegistry } from "./tools/chat-tool-registry.js";
 import { isGuardedContext, type GuardedConversationContext, type GuardedResourceKey, type GuardedContextPort } from "./guarded-conversation-context.js";
 import type { ChatUser } from "./chat-provider.js";
 import { SocialOutputSuppressed } from "./message-origin-store.js";
 import { extendConversationSource } from "../context/conversation-source-registry.js";
-import { ReviewedMusicTool } from "../../infrastructure/discord/commands/music/reviewed-music-tool.js";
+import { isReviewedMusicTool, isReviewedServerLookupTool, isReviewedTool } from "./tools/reviewed-tools.js";
 import { immutableSnapshot } from "../context/immutable-snapshot.js";
 import type { ConversationConfiguration } from "../context/conversation-configuration.js";
 import { isConfigurationContext } from "../context/guarded-configuration-context.js";
@@ -37,7 +36,7 @@ export function guardedTools(registry: ChatToolRegistry | null, lease: GuardedCo
   return registry.list().filter((tool) => !scope.disabled?.has(tool.name) && (!scope.allowed || scope.allowed.has(tool.name)) &&
     (tool instanceof DiceRollTool || tool instanceof EightBallTool || tool instanceof MemoryLookupTool || tool instanceof ReadLinkTool ||
       tool instanceof BirthdayLookupTool || tool instanceof BirthdaySetTool || tool instanceof BirthdayMemberSetTool || tool instanceof BooruSearchTool ||
-      tool instanceof DiscordServerLookupTool || ReviewedMusicTool.registered(tool) || tool instanceof GenerateSelfImageTool && scope.imageGenerationEnabled))
+      isReviewedTool(tool) || tool instanceof GenerateSelfImageTool && scope.imageGenerationEnabled))
     .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters, ...(tool.outputKind ? { outputKind: tool.outputKind } : {}),
       execute: async (args: unknown, context: ChatToolContext): Promise<ChatToolResult> => {
         await check(); if (!await lease.validate("effect")) throw new SocialOutputSuppressed(); context.signal?.throwIfAborted();
@@ -73,7 +72,7 @@ export async function resolveGuardedToolResource(registry: ChatToolRegistry | nu
   context.signal?.throwIfAborted();
   if (key.kind === "music_queue") {
     if (key.id !== "current" || !eligible) return null;
-    for (const tool of registry?.list() ?? []) if (ReviewedMusicTool.registered(tool) && tool.outputKind === "context") return tool.readQueue(context, eligible);
+    for (const tool of registry?.list() ?? []) if (isReviewedMusicTool(tool) && tool.outputKind === "context") return tool.readQueue(context, eligible);
     return null;
   }
   if (key.kind === "self_reference_image") {
@@ -87,8 +86,8 @@ export async function resolveGuardedToolResource(registry: ChatToolRegistry | nu
   }
   if (key.id !== "current") return null;
   if (key.kind !== "server_metadata" && key.kind !== "server_events") return null;
-  const tool = registry?.list().find((candidate) => candidate instanceof DiscordServerLookupTool);
-  return tool instanceof DiscordServerLookupTool ? tool.readResource(key.kind === "server_events" ? "events" : "server", context) : null;
+  const tool = registry?.list().find(isReviewedServerLookupTool);
+  return tool ? tool.readResource(key.kind === "server_events" ? "events" : "server", context) : null;
 }
 
 export function guardedToolResourcePort(port: GuardedContextPort, registry: ChatToolRegistry | null,

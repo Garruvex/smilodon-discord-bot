@@ -1,6 +1,7 @@
 import { GuildScheduledEventEntityType, GuildScheduledEventStatus, PermissionFlagsBits, type Client, type Guild, type GuildMember } from "discord.js";
 import type { ChatTool, ChatToolContext, ChatToolResult } from "../../application/chat/tools/chat-tool.js";
 import type { GuildConfigurationProvider } from "../../config/guild-configuration-provider.js";
+import { markReviewedServerLookupTool } from "../../application/chat/tools/reviewed-tools.js";
 
 interface ServerLookupArgs { scope: "server" | "events"; query: string | null }
 
@@ -18,7 +19,9 @@ export class DiscordServerLookupTool implements ChatTool<ServerLookupArgs> {
     },
   };
 
-  public constructor(private readonly client: Client, private readonly profiles: Pick<GuildConfigurationProvider, "find">) {}
+  public constructor(private readonly client: Client, private readonly profiles: Pick<GuildConfigurationProvider, "find">) {
+    markReviewedServerLookupTool(this);
+  }
 
   // A tool response becomes a message to the whole reply channel, not just
   // the caller. Cross-channel events must be visible to everyone without any

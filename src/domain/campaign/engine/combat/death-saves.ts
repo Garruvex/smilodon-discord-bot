@@ -12,7 +12,8 @@ import { declineReactionFor } from "./reactions.js";
 import { declineSmiteFor } from "./smite.js";
 import { declineOpportunityAttackFor } from "./movement.js";
 import { endTurn, playPlan } from "./turn-flow.js";
-import { activeEncounter, endIfDecided, isPlayerControlled } from "./combat-flow.js";
+import { activeEncounter, isPlayerControlled } from "./encounter-queries.js";
+import { endIfDecided } from "./encounter-lifecycle.js";
 
 export function resolveDeathSave(
   decision: Decision,

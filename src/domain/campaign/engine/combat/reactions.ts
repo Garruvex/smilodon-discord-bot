@@ -8,7 +8,8 @@ import type { ContentId } from "../../rules/content-id.js";
 import type { SealedContent } from "../../rules/content-registry.js";
 import { deadlineAfter, type Decision } from "../decision.js";
 import type { Rejection } from "../rejection.js";
-import { activeEncounter, afterResolution, isPlayerControlled, mayActFor } from "./combat-flow.js";
+import { activeEncounter, isPlayerControlled, mayActFor } from "./encounter-queries.js";
+import { afterResolution } from "./movement.js";
 import { declareResolution, finishResolution, landEffects, settleCheck, startResolution } from "./resolution.js";
 
 // Reactions (SRD 5.1: Shield). When an attack roll hits a creature that could

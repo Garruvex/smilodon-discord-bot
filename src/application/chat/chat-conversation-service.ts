@@ -1,4 +1,5 @@
 import { runGuardedChatTurn } from "./guarded-chat-turn.js";
+import { ChatStateCommitError } from "./chat-state-commit-error.js";
 import { runGuardedPostTurn } from "./guarded-post-turn.js";
 import { ConversationModelGateway } from "../context/conversation-model-gateway.js";
 import { repairConversationRequest } from "../context/approved-conversation-request.js";
@@ -84,12 +85,8 @@ export interface ChatConversationInput
 export type PlannedChatConversationInput = ChatConversationInput & { turnPlan: ConversationTurnPlan };
 export type GuardedChatConversationInput = PlannedChatConversationInput & { guardedContextPort: GuardedContextPort };
 
-export class ChatStateCommitError extends Error {
-  public constructor(cause: unknown) {
-    super("The chat reply was delivered, but its state could not be persisted.", { cause });
-    this.name = "ChatStateCommitError";
-  }
-}
+// Lives in its own file so guarded-chat-turn.ts can throw it without importing this service.
+export { ChatStateCommitError } from "./chat-state-commit-error.js";
 
 export class ChatConversationService {
   private readonly conversationModels: ConversationModelGateway;
