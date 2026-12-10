@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { resolve, sep } from "node:path";
@@ -20,6 +20,7 @@ import type { LibrarySnapshot } from "../../application/campaign/library/library
 import type { Ability } from "../../domain/campaign/rules/effects.js";
 import { skills } from "../../domain/campaign/rules/skills.js";
 import type { ActivityTableService } from "./activity-table-service.js";
+import { ActivitySessionStore, type ActivitySession } from "./activity-session-store.js";
 import { isPortraitStyle, maxNoteLength, maxUploadBytes, type CharacterPortraits } from "../../application/campaign/library/character-portraits.js";
 
 const activityDirectory = resolve(process.cwd(), "assets", "activity");
@@ -122,27 +123,27 @@ const tableManagementSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("presence"), userId: z.string().regex(/^\d{17,20}$/), away: z.boolean() }),
 ]);
 
-interface ActivitySession {
-  readonly userId: UserId;
-  readonly guildId: string;
-  readonly username: string;
-  readonly displayName: string;
-  readonly launchCampaignId: string | null;
-  readonly expiresAt: number;
+// The game each player last opened, so a reload (the pop-out button restarts the Activity in a new window) goes back to it.
+class LastOpenedGames {
+  private readonly games = new Map<string, string>();
+  public constructor(private readonly max = 5000) {}
+  public remember(guildId: string, userId: string, campaignId: string): void {
+    const key = `${guildId}:${userId}`;
+    this.games.delete(key);
+    this.games.set(key, campaignId);
+    if (this.games.size > this.max) this.games.delete(this.games.keys().next().value as string);
+  }
+  public get(guildId: string, userId: string): string | undefined {
+    return this.games.get(`${guildId}:${userId}`);
+  }
 }
 
-// The game each player last opened, so a reload (the pop-out button restarts the Activity in a new window) goes back to it.
-const lastOpenedGames = new Map<string, string>();
-const maxRememberedGames = 5000;
-function rememberGame(guildId: string, userId: string, campaignId: string): void {
-  const key = `${guildId}:${userId}`;
-  lastOpenedGames.delete(key);
-  lastOpenedGames.set(key, campaignId);
-  if (lastOpenedGames.size > maxRememberedGames) lastOpenedGames.delete(lastOpenedGames.keys().next().value as string);
+interface ServerState {
+  readonly sessions: ActivitySessionStore;
+  readonly lastOpened: LastOpenedGames;
 }
 
 const discordApiBase = "https://discord.com/api/v10";
-const sessionLifetimeMs = 60 * 60 * 1000;
 const maxRequestBodyBytes = 16 * 1024;
 const activityCatalogs: Readonly<Record<Language, Readonly<Record<string, string | undefined>>>> = {
   en: campaignEn,
@@ -156,9 +157,10 @@ export function createActivityServer(
   applicationId: string,
   clientSecret: string | null,
   campaigns: ActivityCampaignApi,
+  sessions: ActivitySessionStore = new ActivitySessionStore(),
 ): ActivityServer {
   let server: Server | null = null;
-  const sessions = new Map<string, ActivitySession>();
+  const state: ServerState = { sessions, lastOpened: new LastOpenedGames() };
 
   return {
     start: async (): Promise<void> => {
@@ -167,7 +169,7 @@ export function createActivityServer(
         throw new Error(`Activity web assets are missing from ${activityDirectory}.`);
       }
       const instance = createServer((request, response) => {
-        void respond(request, response, applicationId, clientSecret, campaigns, sessions).catch((error: unknown) => {
+        void respond(request, response, applicationId, clientSecret, campaigns, state).catch((error: unknown) => {
           logger.error({ err: error, path: request.url }, "Activity request failed");
           if (!response.headersSent) writeJson(response, 500, { error: "serverError" });
           else response.destroy();
@@ -201,8 +203,9 @@ async function respond(
   applicationId: string,
   clientSecret: string | null,
   campaigns: ActivityCampaignApi,
-  sessions: Map<string, ActivitySession>,
+  state: ServerState,
 ): Promise<void> {
+  const sessions = state.sessions;
   const headers = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors https://discord.com https://discordapp.com http://localhost:* http://127.0.0.1:*",
     "Referrer-Policy": "no-referrer",
@@ -210,7 +213,7 @@ async function respond(
   };
   const url = new URL(request.url ?? "/", "http://localhost");
   if (url.pathname === "/api/activity/session" && request.method === "POST") {
-    await createSession(request, response, headers, applicationId, clientSecret, campaigns, sessions);
+    await createSession(request, response, headers, applicationId, clientSecret, campaigns, state);
     return;
   }
   if (url.pathname === "/api/activity/i18n" && request.method === "GET") {
@@ -400,7 +403,7 @@ async function respond(
       const since = url.searchParams.get("since") ?? undefined;
       const result = await campaigns.snapshot(key, session.userId, since);
       if (result.kind === "refused") return writeJson(response, result.reason === "notFound" ? 404 : 403, { error: result.reason }, headers);
-      rememberGame(session.guildId, session.userId, key.campaignId);
+      state.lastOpened.remember(session.guildId, session.userId, key.campaignId);
       if (result.kind === "unchanged") return writeJson(response, 200, { unchanged: true, token: result.token }, headers);
       return writeJson(response, 200, { snapshot: result.value, token: result.token }, headers);
     }
@@ -486,7 +489,7 @@ async function createSession(
   applicationId: string,
   clientSecret: string | null,
   campaigns: ActivityCampaignApi,
-  sessions: Map<string, ActivitySession>,
+  state: ServerState,
 ): Promise<void> {
   if (clientSecret === null) return writeJson(response, 503, { error: "activityAuthNotConfigured" }, headers);
   let body: unknown;
@@ -504,6 +507,7 @@ async function createSession(
     return writeJson(response, 400, { error: "invalidRequest" }, headers);
   }
 
+  if (!state.sessions.tryStartExchange()) return writeJson(response, 429, { error: "activityBusy" }, { ...headers, "Retry-After": "60" });
   const tokenResponse = await fetch(`${discordApiBase}/oauth2/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -541,25 +545,22 @@ async function createSession(
   }
   const locale = currentUser?.id === user.id && typeof currentUser.locale === "string" ? currentUser.locale : null;
 
-  const now = Date.now();
-  for (const [token, session] of sessions) if (session.expiresAt <= now) sessions.delete(token);
-  if (sessions.size >= 5000) return writeJson(response, 503, { error: "activityBusy" }, headers);
-  const sessionToken = randomBytes(32).toString("base64url");
   const displayName = typeof user.global_name === "string" && user.global_name.length > 0
     ? user.global_name
     : typeof user.username === "string" ? user.username : "Adventurer";
   const channelGame = typeof channelId === "string" ? await campaigns.gameForChannel(guildId, user.id, channelId) : null;
   // Failing that, the game this player last had open, if they are still in it.
-  const remembered = lastOpenedGames.get(`${guildId}:${user.id}`);
+  const remembered = state.lastOpened.get(guildId, user.id);
   const launchGame = channelGame ?? (remembered === undefined ? null : (await campaigns.listGames(guildId, user.id)).find((game) => game.campaignId === remembered && (game.action === "resume" || game.action === "continue")) ?? null);
-  sessions.set(sessionToken, {
+  const created = state.sessions.create({
     userId: user.id,
     guildId,
     username: typeof user.username === "string" ? user.username : displayName,
     displayName,
     launchCampaignId: launchGame?.campaignId ?? null,
-    expiresAt: now + sessionLifetimeMs,
   });
+  if (created === null) return writeJson(response, 429, { error: "activityBusy" }, { ...headers, "Retry-After": "60" });
+  const sessionToken = created.token;
   writeJson(response, 200, {
     access_token: accessToken,
     session_token: sessionToken,
@@ -569,17 +570,10 @@ async function createSession(
   }, headers);
 }
 
-function requireSession(request: IncomingMessage, sessions: Map<string, ActivitySession>): ActivitySession | null {
+function requireSession(request: IncomingMessage, sessions: ActivitySessionStore): ActivitySession | null {
   const authorization = request.headers.authorization;
   if (authorization === undefined || !authorization.startsWith("Bearer ")) return null;
-  const token = authorization.slice("Bearer ".length);
-  const session = sessions.get(token);
-  if (session === undefined) return null;
-  if (session.expiresAt <= Date.now()) {
-    sessions.delete(token);
-    return null;
-  }
-  return session;
+  return sessions.get(authorization.slice("Bearer ".length));
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {

@@ -9,6 +9,9 @@ export const booruPostSchema = z.object({
   tags: z.object({
     artist: z.array(z.string().max(200)).max(100).default([]),
     species: z.array(z.string().max(200)).max(100).default([]),
+    // Read so the caller can refuse a post carrying an excluded tag the search filter missed.
+    general: z.array(z.string().max(200)).max(2000).default([]),
+    character: z.array(z.string().max(200)).max(500).default([]),
   }),
 });
 const booruResponseSchema = z.object({ posts: z.array(booruPostSchema) });
