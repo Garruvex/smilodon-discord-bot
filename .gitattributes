@@ -1,0 +1,3 @@
+# gofmt and the generated-code checks expect LF on every platform.
+media/** text eol=lf
+src/infrastructure/media-service/*.gen.ts text eol=lf

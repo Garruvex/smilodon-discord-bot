@@ -7,11 +7,11 @@ instead of `npm` if the execution policy blocks `npm.ps1`.
 
 | Configuration | Launch command | What it starts |
 | --- | --- | --- |
-| Default/single instance | `npm.cmd run local:start` | One Lavalink process and the default bot instance |
-| Complete native multi-instance stack | `npm.cmd run instances:start:local` | Lavalink, PostgreSQL (if any instance uses it), and every `config/instances/*.env` bot |
+| Default/single instance | `npm.cmd run local:start` | The media service and the default bot instance |
+| Complete native multi-instance stack | `npm.cmd run instances:start:local` | The media service, PostgreSQL (if any instance uses it), and every `config/instances/*.env` bot |
 | Every configured instance, infrastructure already running | `npm.cmd run instances:start` | Every configured bot only |
 | Selected instances, infrastructure already running | `npm.cmd run instances:start -- myinstance otherinstance` | Only the named bots |
-| One instance, infrastructure already running | `npm.cmd run instance:start -- myinstance` | Only the named bot; no Lavalink or PostgreSQL |
+| One instance, infrastructure already running | `npm.cmd run instance:start -- myinstance` | Only the named bot; no media service or PostgreSQL |
 
 Do not use `local:start` to launch a multi-instance configuration: it resolves
 only the default instance.
@@ -23,11 +23,11 @@ Set the desired `PERSISTENCE_DRIVER` in the instance selected by
 
 | Goal | Command |
 | --- | --- |
-| One-time local Java and Lavalink setup | `npm.cmd run local:setup` |
-| Start Lavalink, the selected bot, and PostgreSQL when configured | `npm.cmd run local:start` |
+| One-time local yt-dlp (and PostgreSQL) setup | `npm.cmd run local:setup` |
+| Start the media service, the selected bot, and PostgreSQL when configured | `npm.cmd run local:start` |
 | Stop both processes | Press `Ctrl+C` |
 | Check the Discord token | `npm.cmd run local:check-token` |
-| Start Lavalink only | `npm.cmd run local:lavalink` |
+| Start the media service only | `npm.cmd run local:media` |
 | Start the bot with hot reload | `npm.cmd run dev` |
 | Start the bot once, without watching | `npm.cmd run dev:once` |
 
@@ -39,10 +39,10 @@ same Discord application.
 | Goal | Command |
 | --- | --- |
 | Validate all instance files | `npm.cmd run instances:validate` |
-| Build and start declared bots, PostgreSQL, Lavalink, and the configured Cloudflare Tunnel | `npm.cmd run stack:up` |
+| Build and start declared bots, PostgreSQL, the media service, and the configured Cloudflare Tunnel | `npm.cmd run stack:up` |
 | Show the full stack, including the Cloudflare Tunnel overlay | `npm.cmd run stack:ps` |
-| Start native PostgreSQL and Lavalink together | `npm.cmd run services:start` |
-| Start PostgreSQL and Lavalink in Docker (detached) | `npm.cmd run services:start:docker` |
+| Start native PostgreSQL and the media service together | `npm.cmd run services:start` |
+| Start PostgreSQL and the media service in Docker (detached) | `npm.cmd run services:start:docker` |
 | Follow stack logs | `npm.cmd run stack:logs` |
 | Restart every bot container (or named ones) | `npm.cmd run stack:restart:bot [-- INSTANCE...]` |
 | Stop and remove the stack containers | `npm.cmd run stack:down` |
@@ -52,12 +52,12 @@ same Discord application.
 
 The root `.env` contains shared infrastructure values only. `compose.yaml`
 declares `bot-yohta` and `bot-pinecone`, which load their matching files under
-`config/instances/`. Compose waits for PostgreSQL and Lavalink, then each bot
+`config/instances/`. Compose waits for PostgreSQL and the media service, then each bot
 migrates its isolated schema, registers its Discord commands, and starts. Add
 another bot by copying a bot service entry; all instances reuse the same image,
-PostgreSQL database, and Lavalink.
+PostgreSQL database, and media service (each bot with its own token).
 
-`services:start` runs the workspace-local PostgreSQL and Lavalink processes in
+`services:start` runs the workspace-local PostgreSQL and media service processes in
 one foreground terminal. Use `services:start:docker` for the same two services
 in detached containers, then run the bot separately.
 
@@ -93,7 +93,7 @@ For example, `myinstance` loads `config/instances/myinstance.env`.
 | Synchronize every instance's bundled application emojis | `npm.cmd run instance:emojis:sync` |
 | Synchronize selected instances' bundled application emojis | `npm.cmd run instance:emojis:sync -- INSTANCE...` |
 
-Both `instance:start` and `instances:start` expect Lavalink and PostgreSQL (when
+Both `instance:start` and `instances:start` expect the media service and PostgreSQL (when
 selected) to already be running. `instances:start:local` supplies both
 infrastructure services before launching the selected bots.
 
@@ -119,9 +119,9 @@ npm.cmd run local:setup
 npm.cmd run local:start
 ```
 
-After inviting the bot, run `/setup initialize` in Discord. The first local
-Lavalink launch may also require YouTube device authorization; see the main
-README for the OAuth and environment-variable instructions.
+After inviting the bot, run `/setup initialize` in Discord. The media service
+needs `MEDIA_TOKENS` in `.env` and each bot its `MUSIC_MEDIA_TOKEN`; see the
+main README.
 
 ## First launch: multiple instances
 

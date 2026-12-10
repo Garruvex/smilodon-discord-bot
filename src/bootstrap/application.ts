@@ -15,7 +15,7 @@ import { diagnosticPolicyVersion, traceGateway } from "../application/diagnostic
 import { DiscordRateLimitDiagnostics, withDiscordCaller } from "../application/diagnostics/discord-diagnostics.js";
 
 export class Application {
-  // Flips true once Lavalink and the control-panel (emoji catalog +
+  // Flips true once music and the control-panel (emoji catalog +
   // control-channel) have finished initializing after ClientReady. Until
   // then, interactions are rejected with a "still starting up" reply instead
   // of reaching a music/control-panel handler that isn't ready yet.
@@ -166,7 +166,7 @@ export class Application {
 
       // Required for music features: on failure this rethrows (after
       // triggering shutdown/onFatalError) so the Promise.all below rejects
-      // instead of quietly treating a failed Lavalink connection as
+      // instead of quietly treating a failed music initialization as
       // successful critical initialization.
       const musicInitPromise = this.dependencies.musicPlayerGateway
         .initialize({
@@ -174,12 +174,12 @@ export class Application {
           username: readyClient.user.username,
         })
         .catch((error: unknown) => {
-          this.logger.fatal({ error }, "Lavalink initialization failed");
+          this.logger.fatal({ error }, "Music initialization failed");
           if (this.onFatalError) {
-            this.onFatalError("lavalink-init-failed");
+            this.onFatalError("music-init-failed");
           } else {
-            void this.stop("lavalink-init-failed").catch((stopError: unknown) => {
-              this.logger.error({ error: stopError }, "Failed to stop application after fatal Lavalink error");
+            void this.stop("music-init-failed").catch((stopError: unknown) => {
+              this.logger.error({ error: stopError }, "Failed to stop application after fatal music error");
             });
           }
           throw error;
@@ -208,7 +208,7 @@ export class Application {
 
           // Started only on successful critical init — starting these
           // unconditionally would let them fire (and even restart) while
-          // stop() is tearing persistence down after a fatal Lavalink error.
+          // stop() is tearing persistence down after a fatal music error.
           this.musicPresenceService.start();
           this.adminPanelService.initialize();
           this.birthdayAnnouncer.start();
@@ -225,13 +225,9 @@ export class Application {
         .catch(() => {
           // musicInitPromise already logged fatal and triggered shutdown
           // above — `ready` intentionally stays false so nothing gets
-          // dispatched to a handler backed by an uninitialized Lavalink
-          // manager while the process is stopping.
+          // dispatched to a handler backed by an uninitialized music
+          // player while the process is stopping.
         });
-    });
-
-    this.client.on(Events.Raw, (payload) => {
-      this.dependencies.musicPlayerGateway.acceptDiscordGatewayPayload(payload);
     });
 
     this.client.on(Events.InteractionCreate, (interaction) => {
@@ -338,7 +334,7 @@ export class Application {
       const guildId = newState.guild.id;
       if (newState.id === this.client.user?.id) {
         // Invariant-based, not transition-based: check the bot's *current*
-        // voice state against the Lavalink player regardless of what
+        // voice state against the music player regardless of what
         // oldState.channelId was (it can legitimately be null on a cache
         // miss, which previously let a real disconnect slip past uncleaned).
         void this.dependencies.musicPlayerGateway
@@ -442,7 +438,7 @@ export class Application {
   // Mirrors ControlChannelService.handleMessage's own "is this message
   // meant for a music control panel" check — that's what a message typed
   // during startup would otherwise silently fall into (e.g. a play command
-  // reaching PlaybackService.enqueue() before Lavalink finishes
+  // reaching PlaybackService.enqueue() before music finishes
   // initializing). Silently dropping such a message would look like the bot
   // ignored the user, so it gets an explicit reply instead. Any other
   // message during startup is dropped without a reply.

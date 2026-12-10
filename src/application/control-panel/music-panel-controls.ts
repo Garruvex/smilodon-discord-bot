@@ -34,7 +34,7 @@ export interface MusicPanelControl {
   execute(context: MusicPanelExecutionContext): Promise<void>;
   // Predicts the post-action snapshot so the panel can show an instant,
   // optimistic render (new colors/disabled state) the moment the button is
-  // clicked, rather than waiting on the Lavalink round trip before anything
+  // clicked, rather than waiting on the player round trip before anything
   // visibly changes. The follow-up refresh (always run after execute)
   // reconciles with ground truth, so a failed/incorrect prediction
   // self-corrects on the very next render. Controls without a predictor still

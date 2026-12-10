@@ -58,7 +58,7 @@ export class PlaybackService {
     };
 
     // Recorded before the search so failed lookups are rate limited too; the
-    // gateway performs a Lavalink search before it can reject a bad query.
+    // gateway performs a media-service search before it can reject a bad query.
     this.rateLimiter.record(actor.guildId, actor.userId);
     return this.playerGateway.enqueue(request);
   }

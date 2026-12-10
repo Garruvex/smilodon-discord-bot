@@ -1,0 +1,164 @@
+openapi: 3.0.3
+info:
+  title: Smilodon media service
+  version: "1"
+  description: >
+    Internal API between the bots and the shared media container. The single
+    source of truth for both sides: the Go types are generated with
+    oapi-codegen, the bot's TypeScript types and zod validators with
+    src/scripts/generate-media-api.ts. See docs/music-backend-replacement-plan.md §3.3.
+security:
+  - bearer: []
+paths:
+  /v1/resolve:
+    post:
+      operationId: resolve
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ResolveRequest" }
+      responses:
+        "200":
+          description: Tracks to queue.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ResolveResponse" }
+        "422":
+          description: The query was understood but can't be played.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Refusal" }
+  /v1/search:
+    post:
+      operationId: search
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SearchRequest" }
+      responses:
+        "200":
+          description: Candidates, best first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SearchResponse" }
+  /v1/prefetch:
+    post:
+      operationId: prefetch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PrefetchRequest" }
+      responses:
+        "202":
+          description: Accepted. Exactly these refs are kept warm for the calling bot.
+  /v1/stream:
+    get:
+      operationId: stream
+      parameters:
+        - { name: ref, in: query, required: true, schema: { type: string, maxLength: 2048 } }
+        - { name: startMs, in: query, required: false, schema: { type: integer, minimum: 0 } }
+        - { name: volume, in: query, required: false, schema: { type: integer, minimum: 0, maximum: 1000 } }
+        - { name: filter, in: query, required: false, schema: { $ref: "#/components/schemas/FilterPreset" } }
+      responses:
+        "200":
+          description: Ogg Opus, 48 kHz stereo, streamed until the track ends.
+          content:
+            audio/ogg: {}
+        "422":
+          description: The ref can't be played.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Refusal" }
+  /healthz:
+    get:
+      operationId: health
+      security: []
+      responses:
+        "200":
+          description: >-
+            The service is up. streams is how many are playing right now;
+            the yt-dlp updater (scripts/media-yt-dlp-update.sh) restarts the
+            service only when it is 0.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    Health:
+      type: object
+      required: [status, streams]
+      properties:
+        status: { type: string, enum: [ok] }
+        streams: { type: integer, minimum: 0 }
+    TrackRef:
+      type: object
+      required: [ref, title, author, durationMs, isLive, artworkUrl, pageUrl, source]
+      properties:
+        ref:
+          type: string
+          description: >-
+            Canonical source reference, e.g. "youtube:dQw4w9WgXcQ". Never a
+            user-pasted URL. A song of a Spotify playlist or album is
+            "spotify:<track id>" and is matched to a playable copy when it
+            is first streamed or prefetched; one with no trusted copy is
+            refused then (not_found).
+        title: { type: string }
+        author: { type: string }
+        durationMs: { type: integer, minimum: 0 }
+        isLive: { type: boolean }
+        artworkUrl: { type: string, nullable: true }
+        pageUrl: { type: string }
+        source: { type: string }
+    ResolveRequest:
+      type: object
+      required: [query]
+      properties:
+        query: { type: string, minLength: 1, maxLength: 2048 }
+    ResolveResponse:
+      type: object
+      required: [tracks, playlistName]
+      properties:
+        tracks:
+          type: array
+          items: { $ref: "#/components/schemas/TrackRef" }
+        playlistName: { type: string, nullable: true }
+    SearchRequest:
+      type: object
+      required: [text, limit]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 512 }
+        limit: { type: integer, minimum: 1, maximum: 10 }
+    SearchResponse:
+      type: object
+      required: [candidates]
+      properties:
+        candidates:
+          type: array
+          items: { $ref: "#/components/schemas/TrackRef" }
+    PrefetchRequest:
+      type: object
+      required: [refs]
+      properties:
+        refs:
+          type: array
+          maxItems: 2
+          items: { type: string, maxLength: 2048 }
+    FilterPreset:
+      type: string
+      enum: [off, nightcore, vaporwave, bassboost, pop, eightD, karaoke, vibrato, tremolo]
+    RefusalCode:
+      type: string
+      enum: [refused_site, needs_metadata_source, not_found, bot_check, invalid_ref, unavailable]
+    Refusal:
+      type: object
+      required: [error, message]
+      properties:
+        error: { $ref: "#/components/schemas/RefusalCode" }
+        message: { type: string }

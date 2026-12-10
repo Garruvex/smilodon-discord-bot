@@ -10,8 +10,6 @@ config/instances/*.env
 compose.yaml
 data/
 tools/local/
-lavalink/plugins/
-lavalink/logs/
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
 drizzle-sqlite/*.sqlite

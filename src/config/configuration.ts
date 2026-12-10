@@ -10,11 +10,11 @@ export interface ActivityConfiguration {
   port: number;
 }
 
-export interface LavalinkConfiguration {
-  host: string;
-  port: number;
-  password: string;
-  secure: boolean;
+export interface MusicBackendConfiguration {
+  // The shared media service (media/) that resolves and streams audio.
+  mediaUrl: string;
+  // Secret: this bot's own media-service token; empty when unset.
+  mediaToken: string;
 }
 
 // The knobs every provider variant carries regardless of which block
@@ -114,7 +114,8 @@ export interface ApplicationConfiguration {
     driver: "file" | "postgres";
     databaseUrl: string | null;
   };
-  lavalink: LavalinkConfiguration;
+  // Optional like `activity`: hand-built test configurations omit it.
+  music?: MusicBackendConfiguration;
   // The main chatbot persona/reply model (CHATBOT_* env vars). Keyed by
   // provider so each variant only carries the knobs that provider actually
   // reads — reasoningEffort/verbosity are OpenAI Responses-API concepts,

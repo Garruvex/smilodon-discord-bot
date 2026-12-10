@@ -7,7 +7,7 @@ covers boundaries and invariants; that one covers call order.
 
 ## Dependency direction
 
-The project uses explicit boundaries so Discord and Lavalink remain adapters,
+The project uses explicit boundaries so Discord and the media service remain adapters,
 not the location of application rules.
 
 ```text
@@ -20,12 +20,14 @@ Application dispatch and music services
 Domain policies and gateway interfaces
               |
               v
-Discord, Lavalink, and database adapters
+Discord, media-service, voice, and database adapters
 ```
 
 Commands may depend on application services. Application services may depend
-on domain types and gateway interfaces. They must not import Lavalink types.
-Only the Lavalink infrastructure adapter imports `lavalink-client`.
+on domain types and gateway interfaces. They must not import voice or
+process libraries. Only `VoicePlaybackSession` imports `@discordjs/voice`, and
+the bot never spawns processes: yt-dlp and ffmpeg run in the separate media
+service (`media/`). `tests/architecture/music-boundaries.test.ts` enforces this.
 
 ## Current music path
 
@@ -36,11 +38,16 @@ Only the Lavalink infrastructure adapter imports `lavalink-client`.
   -> PlayCommand
   -> PlaybackService
   -> MusicPlayerGateway
-  -> LavalinkPlayerGateway
+  -> NativeMusicGateway
+  -> GuildPlayer (MusicQueue + MediaService + PlaybackSession)
 ```
 
-`PlaybackService` owns voice-channel rules. `LavalinkPlayerGateway` owns
-library-specific player, queue, track, search, and voice packet operations.
+`PlaybackService` owns voice-channel rules. `NativeMusicGateway` adapts the
+per-guild `GuildPlayer`, which owns the queue, retries, prefetch and the
+position clock, plus the autoqueue, lyrics and voice-lifecycle feature
+services. `MediaServiceClient` talks to the media service over the OpenAPI
+contract in `media/api/openapi.yaml`; see
+[the replacement plan](music-backend-replacement-plan.md).
 
 ## Authorization
 
@@ -79,8 +86,8 @@ bot-managed message identity is stored through `ControlPanelStateStore`, with
 atomic local JSON and PostgreSQL adapters. Replacing the configured channel
 creates the new panel, updates state, and removes the obsolete bot message.
 
-Lavalink state changes are published through `MusicEventBus`. The panel
-subscribes to those application events, so Lavalink does not edit Discord
+Player state changes are published through `MusicEventBus`. The panel
+subscribes to those application events, so the player does not edit Discord
 messages directly. Old or replaced panel messages cannot control a player
 because button interactions must match the currently stored message identity.
 

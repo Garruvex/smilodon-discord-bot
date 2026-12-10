@@ -16,7 +16,7 @@ function workspace(): string {
   const root = mkdtempSync(join(tmpdir(), "fntu-instances-"));
   directories.push(root);
   mkdirSync(join(root, "config", "instances"), { recursive: true });
-  writeFileSync(join(root, ".env"), "LAVALINK_HOST=shared-host\n", "utf8");
+  writeFileSync(join(root, ".env"), "MUSIC_MEDIA_URL=http://shared-host:8080\n", "utf8");
   return root;
 }
 
@@ -42,9 +42,9 @@ afterEach(() => {
 describe("instance environment", () => {
   it("loads shared values and lets the named instance override them", () => {
     const root = workspace();
-    writeInstance(root, "one", "LAVALINK_HOST=instance-host");
+    writeInstance(root, "one", "MUSIC_MEDIA_URL=http://instance-host:8080");
     const instance = loadInstanceEnvironment("one", root);
-    expect(instance.environment.LAVALINK_HOST).toBe("instance-host");
+    expect(instance.environment.MUSIC_MEDIA_URL).toBe("http://instance-host:8080");
     expect(instance.environment.INSTANCE_NAME).toBe("one");
   });
 
@@ -52,7 +52,7 @@ describe("instance environment", () => {
     const root = workspace();
     writeFileSync(
       join(root, ".env"),
-      "LAVALINK_HOST=shared-host\nCHATBOT_MODEL=shared-model\nOPENAI_API_KEY=shared-key\n",
+      "MUSIC_MEDIA_URL=http://shared-host:8080\nCHATBOT_MODEL=shared-model\nOPENAI_API_KEY=shared-key\n",
       "utf8",
     );
     writeInstance(root, "one", "CHATBOT_MODEL=instance-model\nOPENAI_API_KEY=instance-key");

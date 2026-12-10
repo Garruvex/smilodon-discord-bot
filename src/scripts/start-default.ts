@@ -17,8 +17,8 @@ const configuration = loadConfiguration(instance.environment);
 
 const commands: ConcurrentlyCommandInput[] = [
   {
-    command: "npm.cmd run local:lavalink",
-    name: "lavalink",
+    command: "npm.cmd run local:media",
+    name: "media",
     prefixColor: "magenta",
     env: sharedEnvironment,
   },

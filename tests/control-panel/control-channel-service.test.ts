@@ -1403,7 +1403,7 @@ describe("ControlChannelService", () => {
     expect(writeTimedPanels).not.toHaveBeenCalled();
   });
 
-  it("keeps refreshing while a current track is in Lavalink's start transition", async () => {
+  it("keeps refreshing while a current track is in the player's start transition", async () => {
     vi.useFakeTimers();
     const { service } = createService(false);
     const writeTimedPanels = vi.spyOn(

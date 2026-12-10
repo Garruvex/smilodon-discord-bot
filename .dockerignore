@@ -6,8 +6,7 @@ coverage
 *.log
 config/local
 data
-lavalink/plugins
-lavalink/logs
+media
 # Secrets: never send them to the build context.
 **/.env
 **/*.env

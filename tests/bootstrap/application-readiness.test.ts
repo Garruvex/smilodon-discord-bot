@@ -147,8 +147,7 @@ function buildApplication(options: {
     chatConversationService: { excludeInteraction: excludeChatContext, stopScheduling: vi.fn(), drain: (): Promise<void> => Promise.resolve() },
     guildConfigurationProvider: stubProvider(),
     musicPlayerGateway: {
-      initialize: () => options.musicInitResult === "resolve" ? Promise.resolve() : Promise.reject(new Error("lavalink init failed")),
-      acceptDiscordGatewayPayload: vi.fn(),
+      initialize: () => options.musicInitResult === "resolve" ? Promise.resolve() : Promise.reject(new Error("music init failed")),
       hasPlayer: vi.fn().mockReturnValue(false),
       getVoiceChannelId: vi.fn().mockReturnValue(null),
     },
@@ -222,7 +221,7 @@ describe("Application readiness gating", () => {
     expect((await store.cleanupWork([{ guildId: "guild", channelId: "channel", messageId: "source" }]))[0]?.state).toBe("pending");
     reopened.close();
   });
-  it("never becomes ready when Lavalink initialization fails", async () => {
+  it("never becomes ready when music initialization fails", async () => {
     const { emit, commandDispatch, backgroundStarts } = buildApplication({ musicInitResult: "reject", controlChannelInitResult: "resolve" });
     await emit(Events.ClientReady, fakeReadyClient());
 
@@ -236,7 +235,7 @@ describe("Application readiness gating", () => {
     expect(replyPayload?.content).toContain("starting up");
   });
 
-  it("becomes ready when Lavalink succeeds even if the control panel fails (degraded, not fatal)", async () => {
+  it("becomes ready when music succeeds even if the control panel fails (degraded, not fatal)", async () => {
     const { emit, commandDispatch, backgroundStarts } = buildApplication({ musicInitResult: "resolve", controlChannelInitResult: "reject" });
     await emit(Events.ClientReady, fakeReadyClient());
 

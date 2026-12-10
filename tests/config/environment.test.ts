@@ -11,13 +11,17 @@ const validEnvironment: NodeJS.ProcessEnv = {
   BOT_OWNER_IDS: "345678901234567890, 456789012345678901",
   GUILD_CONFIG_DIRECTORY: "./config/local/guilds",
   RUNTIME_DATA_DIRECTORY: "./data/local",
-  LAVALINK_HOST: "localhost",
-  LAVALINK_PORT: "2333",
-  LAVALINK_PASSWORD: "test-password",
-  LAVALINK_SECURE: "false",
+  MUSIC_MEDIA_TOKEN: "test-media-token",
 };
 
 describe("loadConfiguration", () => {
+  it("reads this bot's media-service token and defaults the media URL", () => {
+    expect(loadConfiguration(validEnvironment).music).toEqual({ mediaUrl: "http://127.0.0.1:8080", mediaToken: "test-media-token" });
+    expect(loadConfiguration({ ...validEnvironment, MUSIC_MEDIA_URL: "http://media:8080" }).music)
+      .toEqual({ mediaUrl: "http://media:8080", mediaToken: "test-media-token" });
+    expect(loadConfiguration({ ...validEnvironment, MUSIC_MEDIA_TOKEN: undefined }).music?.mediaToken).toBe("");
+  });
+
   it("defaults the participation contract to legacy and the decision effort to the summary effort", () => {
     const chat = { ...validEnvironment, OPENAI_API_KEY: "secret", CHATBOT_MODEL: "gpt-5-nano", CHATBOT_MODE: "responses" };
     expect(loadConfiguration(chat)).toMatchObject({ participationDecisionContract: "legacy", chat: { decisionReasoningEffort: "low" }, decision: null });

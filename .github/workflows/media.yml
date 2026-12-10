@@ -1,0 +1,48 @@
+name: media service
+
+on:
+  push:
+    paths: ["media/**", "src/infrastructure/media-service/**", "src/scripts/generate-media-api.ts", ".github/workflows/media.yml"]
+  pull_request:
+    paths: ["media/**", "src/infrastructure/media-service/**", "src/scripts/generate-media-api.ts", ".github/workflows/media.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: media
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: media/go.mod
+          cache-dependency-path: media/go.sum
+      - name: Generated code is current
+        run: go generate ./... && git diff --exit-code
+      - name: Formatted
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - name: Tests (with the race detector)
+        run: go test -race ./...
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.16
+          working-directory: media
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Bot types are current with openapi.yaml
+        run: npx tsx src/scripts/generate-media-api.ts --check

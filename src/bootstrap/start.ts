@@ -4,7 +4,10 @@ import { loadConfiguration } from "../config/environment.js";
 import { createLogger } from "../infrastructure/logging/logger.js";
 import { attachDiagnosticStore, currentDiagnosticTraceSequence } from "../application/diagnostics/chat-diagnostics.js";
 import { FileChatTraceStore } from "../infrastructure/persistence/file-chat-trace-store.js";
-import { LavalinkPlayerGateway } from "../infrastructure/lavalink/lavalink-player-gateway.js";
+import { MediaServiceClient } from "../infrastructure/media-service/media-service-client.js";
+import { NativeMusicGateway } from "../infrastructure/native-music/native-music-gateway.js";
+import { SyncedLyricsResolver } from "../infrastructure/lyrics/synced-lyrics-resolver.js";
+import type { MusicPlayerGateway } from "../application/music/music-player-gateway.js";
 import { MusicEventBus } from "../application/music/music-event-bus.js";
 import { ControlChannelService } from "../application/control-panel/control-channel-service.js";
 import { AdminPanelComponentHandler } from "../infrastructure/discord/components/admin-panel-component-handler.js";
@@ -35,13 +38,21 @@ const persistence = await createPersistenceServices(configuration);
 const guildConfigurationProvider = persistence.guildConfigurationProvider;
 const discordClient = createDiscordClient();
 const musicEventBus = new MusicEventBus();
-const musicPlayerGateway = new LavalinkPlayerGateway(
+if (!configuration.music?.mediaToken) {
+  throw new Error("Invalid application configuration: MUSIC_MEDIA_TOKEN is required to start the bot");
+}
+// Music plays through the shared media service
+// (docs/music-backend-replacement-plan.md).
+const musicPlayerGateway: MusicPlayerGateway = new NativeMusicGateway(
   discordClient,
-  configuration.lavalink,
-  logger.child({ component: "lavalink" }),
+  new MediaServiceClient(
+    { baseUrl: configuration.music.mediaUrl, token: configuration.music.mediaToken },
+    logger.child({ component: "media-service" }),
+  ),
+  logger.child({ component: "native-music" }),
   musicEventBus,
   guildConfigurationProvider,
-  persistence.lyricsCacheStore,
+  { lyricsResolver: new SyncedLyricsResolver(logger.child({ component: "lyrics" }), persistence.lyricsCacheStore) },
 );
 const auditLogService = new AuditLogService(
   discordClient,

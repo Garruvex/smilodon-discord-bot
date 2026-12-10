@@ -24,7 +24,7 @@ const needsPostgres = instances.some(
   (instance) => loadConfiguration(instance.environment).persistence.driver === "postgres",
 );
 const commands: ConcurrentlyCommandInput[] = [
-  { command: "npm.cmd run local:lavalink", name: "lavalink", prefixColor: "magenta", env: sharedEnvironment },
+  { command: "npm.cmd run local:media", name: "media", prefixColor: "magenta", env: sharedEnvironment },
   ...(needsPostgres
     ? [{ command: "npm.cmd run local:postgres", name: "postgres", prefixColor: "green", env: sharedEnvironment }]
     : []),

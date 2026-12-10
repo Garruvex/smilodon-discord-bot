@@ -1,0 +1,42 @@
+[
+  {
+    "in": "Rick Astley",
+    "out": "Rick Astley"
+  },
+  {
+    "in": "Rick Astley - Topic",
+    "out": "Rick Astley"
+  },
+  {
+    "in": "RickAstleyVEVO",
+    "out": "RickAstley"
+  },
+  {
+    "in": "Rick Astley Official",
+    "out": "Rick Astley"
+  },
+  {
+    "in": "Artist - topic",
+    "out": "Artist"
+  },
+  {
+    "in": "TaylorSwiftVevo",
+    "out": "TaylorSwift"
+  },
+  {
+    "in": "  Padded - Topic  ",
+    "out": "Padded - Topic"
+  },
+  {
+    "in": "Official",
+    "out": "Official"
+  },
+  {
+    "in": "周杰倫 Jay Chou",
+    "out": "周杰倫 Jay Chou"
+  },
+  {
+    "in": "Topic Band",
+    "out": "Topic Band"
+  }
+]

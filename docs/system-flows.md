@@ -54,25 +54,25 @@ PlaybackService.enqueue                        (src/application/music/playback-s
   -> PlaybackRateLimiter.check
   -> requireVoiceChannel / assertSameVoiceChannel
   -> MusicPlayerGateway.enqueue
-       -> LavalinkPlayerGateway.enqueue         (src/infrastructure/lavalink/lavalink-player-gateway.ts)
-            -> manager.createPlayer / connect / prepareStageChannel
-            -> searchWithFallback (Spotify -> YouTube)
-            -> player.queue.add / player.play()
+       -> NativeMusicGateway.enqueue            (src/infrastructure/native-music/native-music-gateway.ts)
+            -> MediaService.resolve              (media service: link, search, or Spotify match)
+            -> VoicePlaybackSession.connect / prepareStageChannel
+            -> GuildPlayer.add -> MediaService.openStream
             -> MusicEventBus.publish("queue_changed")
 ```
 
 The rate limit is recorded **before** the search runs, deliberately, so a
 failed lookup still counts against the limit. `assertSameVoiceChannel` throws
 `MusicVoiceChannelMismatchError` if the actor isn't in the same channel as an
-already-connected player. `LavalinkPlayerGateway.enqueue` reuses an existing
-player idempotently, sets the guild's configured default volume only for a
-brand-new player, and falls back from Spotify search (`spsearch`) to YouTube
-(`ytsearch`) on failure or an empty result.
+already-connected player. `NativeMusicGateway.enqueue` reuses an existing
+player idempotently and sets the guild's configured default volume only for a
+brand-new player. Search order and Spotify matching live in the media service
+(`MUSIC_SEARCH_ORDER`, `MUSIC_MATCH_ORDER`).
 
 Track-start/track-end reaching the panel is not something `PlaybackService`
-pushes explicitly — `LavalinkPlayerGateway`'s constructor wires Lavalink's
-own manager events (`trackStart`, `queueEnd`, `playerDestroy`) straight into
-`MusicEventBus.publish`, so any native player-state change becomes a
+pushes explicitly — `NativeMusicGateway` turns each `GuildPlayer` event
+(`trackStarted`, `queueEnded`, `destroyed`, ...) into
+`MusicEventBus.publish`, so any player-state change becomes a
 `MusicStateChangedEvent`:
 
 ```text

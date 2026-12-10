@@ -12,7 +12,7 @@ describe("native-only contextual replay selection", () => {
   it.each([false, true])("enforces native transport despite reply configuration; invalid role=%s", async (invalidRole) => {
     const directory = await mkdtemp(join(tmpdir(), "native-contextual-cli-"));
     await mkdir(join(directory, "config", "instances"), { recursive: true });
-    const environment = "INSTANCE_NAME=replay\nDISCORD_TOKEN=synthetic\nDISCORD_APPLICATION_ID=123456789012345678\nBOT_OWNER_IDS=345678901234567890\nLAVALINK_PASSWORD=synthetic\nOPENAI_API_KEY=SECRET_SENTINEL\nOPENAI_BASE_URL=https://synthetic.invalid/v1\nCHATBOT_MODEL=gpt-5.6-luna\nCHATBOT_PROVIDER=openai\nCHATBOT_MODE=responses\nCHATBOT_REASONING_EFFORT=medium\n";
+    const environment = "INSTANCE_NAME=replay\nDISCORD_TOKEN=synthetic\nDISCORD_APPLICATION_ID=123456789012345678\nBOT_OWNER_IDS=345678901234567890\nOPENAI_API_KEY=SECRET_SENTINEL\nOPENAI_BASE_URL=https://synthetic.invalid/v1\nCHATBOT_MODEL=gpt-5.6-luna\nCHATBOT_PROVIDER=openai\nCHATBOT_MODE=responses\nCHATBOT_REASONING_EFFORT=medium\n";
     const envFile = join(directory, "config", "instances", "replay.env");
     await writeFile(envFile, environment);
     const countFile = join(directory, "calls.json");

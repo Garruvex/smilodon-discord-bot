@@ -32,7 +32,6 @@ function configuration(): ApplicationConfiguration {
     guildConfigurationDirectory: "unused",
     runtimeDataDirectory: "unused",
     persistence: { driver: "file", databaseUrl: null },
-    lavalink: { host: "localhost", port: 2333, password: "test-password", secure: false },
     chat: null,
     utilityChat: null, campaign: null,
     embeddings: null,
