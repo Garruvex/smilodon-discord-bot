@@ -28,8 +28,9 @@ jobs:
       - run: go vet ./...
       - name: Tests (with the race detector)
         run: go test -race ./...
-      - uses: golangci/golangci-lint-action@v6
+      - uses: golangci/golangci-lint-action@v8
         with:
+          version: v2.16
           working-directory: media
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

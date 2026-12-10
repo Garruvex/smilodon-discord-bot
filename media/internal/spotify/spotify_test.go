@@ -21,7 +21,7 @@ func fakeSpotify(t *testing.T) (*Client, *atomic.Int32) {
 			return
 		}
 		tokens.Add(1)
-		fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
+		_, _ = fmt.Fprint(w, `{"access_token":"tok","expires_in":3600}`)
 	})
 	auth := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -38,32 +38,32 @@ func fakeSpotify(t *testing.T) (*Client, *atomic.Int32) {
 			w.WriteHeader(404)
 			return
 		}
-		fmt.Fprint(w, track)
+		_, _ = fmt.Fprint(w, track)
 	}))
 	mux.HandleFunc("GET /v1/albums/{id}", auth(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"name":"Whenever You Need Somebody","images":[{"url":"https://i.scdn.co/album.jpg"}],"tracks":{"items":[{"id":"aaaaaaaaaaaaaaaaaaaaaa","name":"One","duration_ms":1000,"artists":[{"name":"A"}]},{"id":"","name":"local","is_local":true}],"next":"https://api.spotify.com/v1/albums/x/tracks?offset=2"}}`)
+		_, _ = fmt.Fprint(w, `{"name":"Whenever You Need Somebody","images":[{"url":"https://i.scdn.co/album.jpg"}],"tracks":{"items":[{"id":"aaaaaaaaaaaaaaaaaaaaaa","name":"One","duration_ms":1000,"artists":[{"name":"A"}]},{"id":"","name":"local","is_local":true}],"next":"https://api.spotify.com/v1/albums/x/tracks?offset=2"}}`)
 	}))
 	mux.HandleFunc("GET /v1/albums/{id}/tracks", auth(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("offset") != "2" {
 			w.WriteHeader(400)
 			return
 		}
-		fmt.Fprint(w, `{"items":[{"id":"bbbbbbbbbbbbbbbbbbbbbb","name":"Two","duration_ms":2000,"artists":[{"name":"B"}]}],"next":null}`)
+		_, _ = fmt.Fprint(w, `{"items":[{"id":"bbbbbbbbbbbbbbbbbbbbbb","name":"Two","duration_ms":2000,"artists":[{"name":"B"}]}],"next":null}`)
 	}))
-	mux.HandleFunc("GET /v1/playlists/{id}", auth(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"name":"Mix"}`) }))
+	mux.HandleFunc("GET /v1/playlists/{id}", auth(func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, `{"name":"Mix"}`) }))
 	mux.HandleFunc("GET /v1/playlists/{id}/tracks", auth(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("offset") == "0" {
-			fmt.Fprint(w, `{"items":[{"track":`+track+`},{"track":null}],"next":"more"}`)
+			_, _ = fmt.Fprint(w, `{"items":[{"track":`+track+`},{"track":null}],"next":"more"}`)
 			return
 		}
-		fmt.Fprint(w, `{"items":[{"track":{"id":"bbbbbbbbbbbbbbbbbbbbbb","name":"Two","duration_ms":2000,"artists":[{"name":"B"}]}}],"next":null}`)
+		_, _ = fmt.Fprint(w, `{"items":[{"track":{"id":"bbbbbbbbbbbbbbbbbbbbbb","name":"Two","duration_ms":2000,"artists":[{"name":"B"}]}}],"next":null}`)
 	}))
 	mux.HandleFunc("GET /v1/search", auth(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("type") != "track" {
 			w.WriteHeader(400)
 			return
 		}
-		fmt.Fprint(w, `{"tracks":{"items":[`+track+`]}}`)
+		_, _ = fmt.Fprint(w, `{"tracks":{"items":[`+track+`]}}`)
 	}))
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
