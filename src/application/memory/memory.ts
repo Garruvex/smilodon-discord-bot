@@ -135,7 +135,10 @@ export interface RelationCreateInput {
 }
 
 export interface RelatedSubjectsQuery {
+  // Authorizes each relation and its supporting memory. Without it the query returns nothing
+  // unless `unguarded` is set explicitly (graph-mechanics tests and offline scripts only).
   context?: GuardedConversationContext;
+  unguarded?: true;
   now?: number;
   guildId: string;
   // The current channel the recall is happening in — matches canRecall's
@@ -385,7 +388,7 @@ export interface MemoryRepository {
   forget(input: ForgetQuery): Promise<number>;
   // Deletes memories and relations whose proof cites one of these messages, except where the
   // citation came from a background summary or scan. Returns how many rows went.
-  forgetCitingMessages?(input: { guildId: string; channelId: string; messageIds: readonly string[] }): Promise<number>;
+  forgetCitingMessages(input: { guildId: string; channelId: string; messageIds: readonly string[] }): Promise<number>;
   // Revocation cleanup for relations whose graph ancestry reaches a revoked message: deletes the
   // channel's relations whose payload hashes to one of these. Returns relations removed.
   forgetRelations?(input: { guildId: string; channelId: string; payloadHashes: readonly string[] }): Promise<number>;

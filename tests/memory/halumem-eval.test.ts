@@ -21,13 +21,13 @@ import { describe, expect, it } from "vitest";
 
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import type { MemoryEngine } from "../../src/application/memory/memory.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 function engine(): MemoryEngine {
   const directory = mkdtempSync(join(tmpdir(), "halumem-eval-"));
   const connection = createSqliteDatabaseConnection(directory);
-  return new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database));
+  return unguardedMemoryEngine(new SqliteMemoryRepository(connection.database));
 }
 
 // Conflict detection (see memory-engine.ts's checkForConflicts) only runs
@@ -42,7 +42,7 @@ function engineWithEmbeddings(vectors: Record<string, readonly number[]>): Memor
     embed: (text: string): Promise<number[]> => Promise.resolve([...(vectors[text] ?? [0, 0, 1])]),
     modelId: "test-model",
   };
-  return new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), embeddingsClient);
+  return unguardedMemoryEngine(new SqliteMemoryRepository(connection.database), embeddingsClient);
 }
 
 describe("HaluMem-staged eval — extraction (proposal validation)", () => {

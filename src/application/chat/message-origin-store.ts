@@ -19,7 +19,7 @@ export interface MessageOriginStore {
    * Cleanup for revoked (deleted) messages: removes their own origin rows and clears the proof of any
    * reply that cites one of them as conversation. Summary-only citations are kept. Returns rows changed.
    */
-  forgetCitingMessages?(input: { guildId: string; channelId: string; messageIds: readonly string[] }): Promise<number>;
+  forgetCitingMessages(input: { guildId: string; channelId: string; messageIds: readonly string[] }): Promise<number>;
   // provenanceInputs: how each message in a durable reply proof reached the turn, for the provenance
   // graph's dual-write. Stores that do not shadow the graph ignore it.
   record(input: MessageOriginRecord, provenanceInputs?: readonly ProvenanceInput[]): Promise<void>;

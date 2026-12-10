@@ -62,7 +62,7 @@ export class SessionMessageOriginStore implements MessageOriginStore {
         source.projection?.kind !== "background_text");
       if (own || cites) { this.remove(key); changed++; }
     }
-    return changed + (await this.backend.forgetCitingMessages?.(input) ?? 0);
+    return changed + (await this.backend.forgetCitingMessages(input));
   }
 }
 export function withSessionMessageOrigins(store: MessageOriginStore): SessionMessageOriginStore {

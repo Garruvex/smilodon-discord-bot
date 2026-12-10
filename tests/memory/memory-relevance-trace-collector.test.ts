@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { MemoryRelevanceTraceInput } from "../../src/application/memory/memory-relevance-trace.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { FileMemoryRelevanceTraceCollector } from "../../src/infrastructure/persistence/file-memory-relevance-trace-collector.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
@@ -13,6 +12,7 @@ import { GuardedConversationContext } from "../../src/application/chat/guarded-c
 import { fixtureMemoryIngest } from "../helpers/approved-memory-fixture.js";
 import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 function traceInput(message = "which fruit does alice like"): MemoryRelevanceTraceInput {
   return {
@@ -83,7 +83,7 @@ describe("DefaultMemoryEngine relevance tracing", () => {
     const directory = mkdtempSync(join(tmpdir(), "memory-relevance-lineage-"));
     const connection = createSqliteDatabaseConnection(directory);
     const record = vi.fn<(input: MemoryRelevanceTraceInput) => Promise<void>>().mockResolvedValue(undefined);
-    const engine = new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, { record, includePrivate: false }, null, () => true);
+    const engine = unguardedMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, { record, includePrivate: false }, null, () => true);
     const learned = guardedFixture(guardedEvent("taught", 100, "I like green apples and I work as an engineer"));
     const graph = fixtureGraph(learned, { engine });
     const teach = await GuardedConversationContext.open(learned.port, { count: 0, budget: 12000, burstIds: [] });
@@ -112,7 +112,7 @@ describe("DefaultMemoryEngine relevance tracing", () => {
     const connection = createSqliteDatabaseConnection(directory);
     const repository = new SqliteMemoryRepository(connection.database);
     const record = vi.fn<(input: MemoryRelevanceTraceInput) => Promise<void>>().mockResolvedValue(undefined);
-    const engine = new DefaultMemoryEngine(repository, null, null, undefined, null, { record, includePrivate: false }, null, () => true);
+    const engine = unguardedMemoryEngine(repository, null, null, undefined, null, { record, includePrivate: false }, null, () => true);
     for (const [slot, statement, audience] of [
       ["food.fruit", "likes green apples", "guild"],
       ["job.role", "works as an engineer", "guild"],

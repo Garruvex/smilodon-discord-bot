@@ -197,6 +197,8 @@ const environmentSchema = z.object({
   MEMORY_RELEVANCE_EVAL_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(0),
   MEMORY_RELEVANCE_EVAL_INCLUDE_PRIVATE: z.enum(["true", "false"]).default("false")
     .transform((value) => value === "true"),
+  MEMORY_RELEVANCE_EVAL_MAX_AGE_DAYS: z.coerce.number().min(1).max(3650).default(30),
+  MEMORY_RELEVANCE_EVAL_MAX_BYTES: z.coerce.number().int().min(1024).default(50 * 1024 * 1024),
 });
 
 export function loadConfiguration(
@@ -335,6 +337,8 @@ export function loadConfiguration(
       candidateTtlMs: parsed.data.MEMORY_CANDIDATE_TTL_DAYS * 24 * 60 * 60 * 1_000,
       relevanceEvalSampleRate: parsed.data.MEMORY_RELEVANCE_EVAL_SAMPLE_RATE,
       relevanceEvalIncludePrivate: parsed.data.MEMORY_RELEVANCE_EVAL_INCLUDE_PRIVATE,
+      relevanceEvalMaxAgeDays: parsed.data.MEMORY_RELEVANCE_EVAL_MAX_AGE_DAYS,
+      relevanceEvalMaxBytes: parsed.data.MEMORY_RELEVANCE_EVAL_MAX_BYTES,
     },
   };
 }

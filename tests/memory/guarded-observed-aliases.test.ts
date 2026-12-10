@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { explicitSelfAlias } from "../../src/application/memory/memory-alias-provenance.js";
 import { observedSubjectNames } from "../../src/application/memory/observed-subject-names.js";
 import { fixtureGraph, type FixtureGraph } from "../helpers/fixture-graph.js";
 import { memoryAliasProof } from "../../src/application/memory/memory-alias-provenance.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
@@ -19,7 +20,7 @@ async function setup(shared = true, proven = true, label = "OldBob"): Promise<{
   engine: DefaultMemoryEngine; fixture: ReturnType<typeof guardedFixture>; row: Awaited<ReturnType<DefaultMemoryEngine["ingest"]>>["ingested"][number]; graph: FixtureGraph;
 }> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-aliases-"))); cleanup.push(() => connection.close());
-  const engine = new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => shared);
+  const engine = unguardedMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => shared);
   const fixture = guardedFixture(guardedEvent("current", 1000, "Call me OldBob. I like apples.", "bob"));
   const graph = fixtureGraph(fixture, { engine });
   fixture.actors.set("bob", { id: "bob", displayName: "NewBob", roleNames: [] });

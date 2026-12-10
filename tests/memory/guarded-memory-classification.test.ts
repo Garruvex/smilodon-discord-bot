@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { memoryClaimPayload } from "../../src/application/memory/memory-claim-provenance.js";
 import type { RepositoryIngestInput } from "../../src/application/memory/memory.js";
 import type { MemoryConflictClassifier } from "../../src/application/chat/chat-provider.js";
 import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
@@ -19,7 +20,7 @@ afterEach(() => { for (const close of cleanup.splice(0)) close(); });
 describe("guarded memory conflict processing", () => {
   it("keeps both authorized witnesses in the manifest after corroboration merges their rows", async () => {
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-witnesses-"))); cleanup.push(() => connection.close());
-    const repository = new SqliteMemoryRepository(connection.database); const engine = new DefaultMemoryEngine(repository, null, null, undefined, null, null, null, () => true);
+    const repository = new SqliteMemoryRepository(connection.database); const engine = unguardedMemoryEngine(repository, null, null, undefined, null, null, null, () => true);
     const fixture = guardedFixture(guardedEvent("bob-source", 1000, "Alice likes apples", "bob"));
     fixtureGraph(fixture, { engine });
     fixture.actors.set("bob", { id: "bob", displayName: "bob", roleNames: [] }); fixture.actors.set("carol", { id: "carol", displayName: "carol", roleNames: [] });
@@ -60,7 +61,7 @@ describe("guarded memory conflict processing", () => {
       if (scenario === "changed_during_classification") fixture.denied.add("old");
       return true;
     });
-    const engine = new DefaultMemoryEngine(repository, { modelId: "test", embed: (): Promise<number[]> => Promise.resolve([0.8, 0.6]) }, null, undefined,
+    const engine = unguardedMemoryEngine(repository, { modelId: "test", embed: (): Promise<number[]> => Promise.resolve([0.8, 0.6]) }, null, undefined,
       { classifyMemoryConflict }, null, null, () => true);
     engine.observeArtifacts(async (artifact) => { await graph.record({ ...artifact, at: 5000 }); });
     await engine.ingest(fixtureMemoryIngest({ guildId: "guild", channelId: "channel", channelMode: "shared", assertedByUserId: "alice", sourceMessageId: "current", source: "live", now: 5000,

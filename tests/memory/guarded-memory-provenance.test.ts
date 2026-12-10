@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { GuardedBackgroundContext } from "../../src/application/context/guarded-background-context.js";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { memoryClaimProof } from "../../src/application/memory/memory-claim-provenance.js";
 import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import type { MemoryIngestInput } from "../../src/application/memory/memory.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const close: (() => void)[] = [];
 afterEach(() => { for (const cleanup of close.splice(0)) cleanup(); });
@@ -22,7 +23,7 @@ const base: MemoryIngestInput = { guildId: "guild", channelId: "channel", channe
 
 async function setup(shared = true): Promise<{ engine: DefaultMemoryEngine; context: GuardedBackgroundContext; fixture: ReturnType<typeof guardedFixture>; deny: () => void }> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "memory-proof-"))); close.push(() => connection.close());
-  const engine = new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => shared);
+  const engine = unguardedMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => shared);
   let eligible = true;
   const context = await GuardedBackgroundContext.open("summary", [source], { readBatch: vi.fn(), validateBatch: () => Promise.resolve(eligible) }, () => true);
   const fixture = guardedFixture(guardedEvent("current", 3000, "Which fruit do I like?"));

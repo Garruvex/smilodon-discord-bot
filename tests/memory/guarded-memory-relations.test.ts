@@ -7,11 +7,11 @@ import { eq } from "drizzle-orm";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { memoryRelations } from "../../src/infrastructure/database/sqlite-schema.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import type { ProposedRelation } from "../../src/application/memory/memory.js";
 import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
@@ -23,7 +23,7 @@ const edges: ProposedRelation[] = [
 describe("guarded relational evidence", () => {
   it.each(["verified", "hidden_intermediate", "edge_tampered", "unproven"] as const)("authorizes every edge and endpoint before traversing a path: %s", async (scenario) => {
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-relations-"))); cleanup.push(() => connection.close());
-    const repository = new SqliteMemoryRepository(connection.database); const engine = new DefaultMemoryEngine(repository);
+    const repository = new SqliteMemoryRepository(connection.database); const engine = unguardedMemoryEngine(repository);
     const fixture = guardedFixture(guardedEvent("current", 4000, "Alice owes Bob, and Bob owes Carol"));
     fixtureGraph(fixture, { engine });
     for (const id of ["bob", "carol"]) fixture.actors.set(id, { id, displayName: id, roleNames: [] });
@@ -39,13 +39,13 @@ describe("guarded relational evidence", () => {
       const recalled = await engine.recall({ guildId: "guild", channelId: "channel", userId: "alice", channelMode: "shared", message: "debts", recentHistory: [], subjectIds: ["alice"], now: 5000, context: fresh });
       expect(recalled.causalChains.map((chain) => chain.toSubjectId)).toEqual(["bob", "carol"]);
       expect(recalled.causalChains.every((chain) => chain.sourceRelation?.contextProvenance?.purpose === "relation")).toBe(true);
-      expect(await repository.findRelatedSubjects({ guildId: "guild", channelId: "other", subjectIds: ["alice"], maxHops: 2 })).toEqual([]);
+      expect(await repository.findRelatedSubjects({ unguarded: true, guildId: "guild", channelId: "other", subjectIds: ["alice"], maxHops: 2 })).toEqual([]);
     }
   });
 
   it("refreshes a matching scoped edge only from newly authorized evidence", async () => {
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-relation-refresh-"))); cleanup.push(() => connection.close());
-    const repository = new SqliteMemoryRepository(connection.database); const engine = new DefaultMemoryEngine(repository);
+    const repository = new SqliteMemoryRepository(connection.database); const engine = unguardedMemoryEngine(repository);
     await repository.createRelations([{ ...edges[0]!, guildId: "guild", channelId: "channel", isolationChannelId: null, supportingMemoryId: null, now: 1000 }]);
     const fixture = guardedFixture(); fixture.actors.set("bob", { id: "bob", displayName: "bob", roleNames: [] });
     fixtureGraph(fixture, { engine });

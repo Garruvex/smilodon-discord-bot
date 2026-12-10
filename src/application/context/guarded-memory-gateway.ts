@@ -15,8 +15,10 @@ export function observeMemoryArtifacts(engine: MemoryEngine, observer: (artifact
 }
 
 export function createGuardedMemoryEngine(...dependencies: ConstructorParameters<typeof DefaultMemoryEngine>): MemoryEngine {
-  const core = new DefaultMemoryEngine(...dependencies);
-  const now = dependencies[9] ?? ((): number => Date.now());
+  // The gateway admits only guarded contexts, and its core never reads without one.
+  const [repository, embeddings, logger, limits, classifier, traces, isBotAsserter, sharedMemoryEnabled, fadingHalfLifeDays, clock] = dependencies;
+  const core = new DefaultMemoryEngine(repository, embeddings, logger, limits, classifier, traces, isBotAsserter, sharedMemoryEnabled, fadingHalfLifeDays, clock, {});
+  const now = clock ?? ((): number => Date.now());
   // Both recall paths take the same scope and durable-write checks before reaching the core.
   const admit = async (input: MemoryRecallInput): Promise<MemoryRecallInput | null> => {
     if (!isGuardedContext(input.context)) throw new SocialOutputSuppressed();

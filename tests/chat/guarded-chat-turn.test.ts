@@ -14,7 +14,7 @@ import { GuardedConversationContext } from "../../src/application/chat/guarded-c
 import { SqliteChatStateStore } from "../../src/infrastructure/persistence/sqlite-chat-state-store.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { SocialOutputSuppressed } from "../../src/application/chat/message-origin-store.js";
 import { buildChatContext, buildChatInstructions } from "../../src/infrastructure/chat/chat-structured-output.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
@@ -35,6 +35,7 @@ import { guardedToolResourcePort } from "../../src/application/chat/guarded-tool
 import { conversationConfiguration } from "../../src/application/context/conversation-configuration.js";
 import { GuardedConfigurationContext } from "../../src/application/context/guarded-configuration-context.js";
 import type { UserCustomizationStore } from "../../src/application/chat/user-customization-store.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const channelId = "500000000000000001";
 const cleanups: (() => Promise<void>)[] = [];
@@ -60,7 +61,7 @@ async function setup(now = 5000, originalAuthor = "alice", _unused = false, nati
   }))) };
   const { logger, records } = captureDiagnosticLogger();
   const runtime = new CharacterRuntime(profiles, repository, null, { reply }, decision, null, () => now, logger);
-  const engine = new DefaultMemoryEngine(repository, null, null, undefined, null, null, null, () => true);
+  const engine = unguardedMemoryEngine(repository, null, null, undefined, null, null, null, () => true);
   const service = new ChatConversationService({ reply, nativeWebSearchSupported, applicationToolsSupported: true, imageGenerationSupported }, state, engine, undefined, enrichment?.examples, enrichment?.lore, customization, null, tools, logger, utility, null, null, null, runtime, () => now);
   cleanups.push(async () => { service.stopScheduling(); await service.drain(); runtime.stop(); connection.close(); });
   const fixture = guardedFixture(guardedEvent("question", 1000, "Explain the carburetor mixture adjustment", originalAuthor), { guildId, channelId });

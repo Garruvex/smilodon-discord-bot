@@ -12,12 +12,12 @@ import { MemberProfileService } from "../../src/application/members/member-profi
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
 import { SqlitePersonalMemoryExtractionQueueStore } from "../../src/infrastructure/persistence/sqlite-personal-memory-extraction-queue-store.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import type { MemoryEngine, MemoryRepository } from "../../src/application/memory/memory.js";
 import type { MessageRevocationStore } from "../../src/application/chat/message-revocation-store.js";
 import { memoryClaimPayload } from "../../src/application/memory/memory-claim-provenance.js";
 import { hashContent } from "../../src/application/assets/content-hash.js";
 import type { ContextProvenance } from "../../src/application/chat/context-provenance.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 function testMemoryEngine(): {
   engine: MemoryEngine;
@@ -28,7 +28,7 @@ function testMemoryEngine(): {
   const connection = createSqliteDatabaseConnection(directory);
   const repository = new SqliteMemoryRepository(connection.database);
   return {
-    engine: new DefaultMemoryEngine(repository), repository,
+    engine: unguardedMemoryEngine(repository), repository,
     extractionQueue: new SqlitePersonalMemoryExtractionQueueStore(connection.database),
   };
 }

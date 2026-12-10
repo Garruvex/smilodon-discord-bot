@@ -9,8 +9,8 @@ import type { BirthdayStore } from "../../src/application/birthdays/birthday-sto
 import type { UserCustomizationStore } from "../../src/application/chat/user-customization-store.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import type { MemoryEngine } from "../../src/application/memory/memory.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 async function seededMemoryEngine(): Promise<MemoryEngine> {
   const directory = mkdtempSync(join(tmpdir(), "member-profile-service-"));
@@ -23,7 +23,7 @@ async function seededMemoryEngine(): Promise<MemoryEngine> {
     embedding: null, embeddingModel: null, expiresAt: null, now: 0,
     sourceMessageId: null, sourceChannelId: null, assertedByUserId: "user",
   });
-  return new DefaultMemoryEngine(repository);
+  return unguardedMemoryEngine(repository);
 }
 
 describe("MemberProfileService", () => {

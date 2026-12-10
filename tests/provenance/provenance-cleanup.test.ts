@@ -74,7 +74,7 @@ async function seed(): Promise<Seeded> {
   const relationProof = turn.provenance(payload, "relation")!;
   expect(await repository.createRelations([{ ...relation, contextProvenance: relationProof }])).toBe(1);
   expect(await writer.recordArtifact({ kind: "relation", artifactId: hashContent(payload), proof: relationProof, inputs: turn.graphInputs(), at: 5_000 })).toBe("published");
-  const relationCount = async (): Promise<number> => (await repository.findRelatedSubjects({ guildId: "guild", channelId: "channel", subjectIds: ["alice"], maxHops: 1 })).length;
+  const relationCount = async (): Promise<number> => (await repository.findRelatedSubjects({ unguarded: true, guildId: "guild", channelId: "channel", subjectIds: ["alice"], maxHops: 1 })).length;
   return { repository, revocations, graph, ids: { claim: claim.id, follow: follow.id, unrelated: unrelated.id }, relationCount };
 }
 

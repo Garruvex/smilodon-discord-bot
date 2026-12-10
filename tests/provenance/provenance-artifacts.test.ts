@@ -16,7 +16,6 @@ import { runGuardedPostTurn } from "../../src/application/chat/guarded-post-turn
 import { PersonaDriftStore } from "../../src/application/chat/persona-drift-store.js";
 import { conversationConfiguration } from "../../src/application/context/conversation-configuration.js";
 import { ConversationModelGateway } from "../../src/application/context/conversation-model-gateway.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { ProvenanceAdmissionGate, type ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { ProvenanceShadowWriter } from "../../src/application/provenance/provenance-shadow.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
@@ -26,6 +25,7 @@ import { SqliteMessageRevocationStore } from "../../src/infrastructure/persisten
 import { SqliteProvenanceGraphStore } from "../../src/infrastructure/persistence/sqlite-provenance-graph-store.js";
 import { decisionRequest } from "../helpers/conversation-decision-fixtures.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const close: (() => void)[] = [];
 afterEach(() => { for (const cleanup of close.splice(0)) cleanup(); });
@@ -100,7 +100,7 @@ describe("post-turn artifacts dual-write the graph", () => {
   it("records extracted claims and drift, and exposes a drift replacement only after the graph accepts it", async () => {
     const store = storage(); const { connection, graph, writer, revocations, outputHash } = store;
     const { fixture, exchange, input } = await postTurn(store);
-    const memory = new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => true);
+    const memory = unguardedMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => true);
     memory.observeArtifacts(async (artifact) => { await writer.recordArtifact({ ...artifact, at: 4_000 }); });
     const drift = new PersonaDriftStore(mkdtempSync(join(tmpdir(), "provenance-drift-")));
     drift.bindProvenanceShadow((artifact) => writer.recordArtifact(artifact));

@@ -85,7 +85,7 @@ describe("explicit reply routing bypasses optional accumulation", () => {
   });
   it("resolves uncached own replies from persisted chat origins without fetching human conversation history", async () => {
     const find = vi.fn(() => Promise.resolve({ guildId, channelId: "channel", messageId: "bot-reply", origin: "chat" as const, sourceMessageId: "human", createdAt: 1000 }));
-    const { behavior, message, fetch } = setup({ find, record: () => Promise.resolve() });
+    const { behavior, message, fetch } = setup({ find, record: () => Promise.resolve(), forgetCitingMessages: (): Promise<number> => Promise.resolve(0) });
     expect(await behavior.matches(message)).toBe(true); expect(find).toHaveBeenCalledOnce(); expect(fetch).not.toHaveBeenCalled();
   });
   it("abstains on unknown targets and other recipients, and does not fetch across channels", async () => {

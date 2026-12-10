@@ -171,7 +171,7 @@ import { ApplicationEmojiCatalog } from "../infrastructure/discord/application-e
 import type { AuditLogService } from "../application/audit/audit-log-service.js";
 import { MemberProfileService } from "../application/members/member-profile-service.js";
 import type { EmbeddingsClient } from "../application/chat/embeddings-client.js";
-import { FileMemoryRelevanceTraceCollector } from "../infrastructure/persistence/file-memory-relevance-trace-collector.js";
+import { defaultTraceRetention, FileMemoryRelevanceTraceCollector } from "../infrastructure/persistence/file-memory-relevance-trace-collector.js";
 
 // Shape common to both configuration.chat and configuration.utilityChat —
 // summaryModels is optional here since only `chat` carries it (utilityChat
@@ -495,13 +495,15 @@ export function registerCommands(
   // provider that doesn't implement the capability the same as no provider
   // at all (falls back to the similarity threshold alone).
   const relevanceEvalSampleRate = configuration.memory.relevanceEvalSampleRate ?? 0;
-  const relevanceTraceCollector = relevanceEvalSampleRate > 0
-    ? new FileMemoryRelevanceTraceCollector(
-        configuration.runtimeDataDirectory,
-        relevanceEvalSampleRate,
-        configuration.memory.relevanceEvalIncludePrivate ?? false,
-      )
-    : null;
+  const traceRetention = {
+    maxAgeDays: configuration.memory.relevanceEvalMaxAgeDays ?? defaultTraceRetention.maxAgeDays,
+    maxBytes: configuration.memory.relevanceEvalMaxBytes ?? defaultTraceRetention.maxBytes,
+  };
+  const traceFile = new FileMemoryRelevanceTraceCollector(configuration.runtimeDataDirectory, relevanceEvalSampleRate,
+    configuration.memory.relevanceEvalIncludePrivate ?? false, traceRetention);
+  // Retention applies to a file left from an earlier run even when sampling is now off.
+  void traceFile.prune().catch((error: unknown) => logger.warn({ err: error }, "Memory relevance trace retention failed"));
+  const relevanceTraceCollector = relevanceEvalSampleRate > 0 ? traceFile : null;
   const memoryEngine = createGuardedMemoryEngine(
     memoryRepository, embeddingsClient, logger.child({ component: "memory-engine" }), configuration.memory,
     utilityProvider,
@@ -946,11 +948,12 @@ export function createDependencies(
     socialEligibility, chatConversationService,
   ));
 
-  const honoursDeletedSources = (guildId: string): boolean => guildConfigurationProvider.find(guildId)?.chat.honourDeletedSources !== false;
+  // A deleted message is always forgotten: people expect deleting it to take back what the bot learned.
+  // `chat.honourDeletedSources: false` in older profiles is still read but no longer turns this off.
+  const honoursDeletedSources = (): boolean => true;
   // What a revoked message's cleanup removes. The session-aware origin store also clears in-memory proofs.
   const revocationCleanupSteps: RevocationCleanupStep[] = [
-    ...(memoryRepository.forgetCitingMessages ? [{ name: "memories", run: (guildId: string, channelId: string, messageIds: readonly string[]): Promise<number> =>
-      memoryRepository.forgetCitingMessages!({ guildId, channelId, messageIds }) }] : []),
+    { name: "memories", run: (guildId, channelId, messageIds): Promise<number> => memoryRepository.forgetCitingMessages({ guildId, channelId, messageIds }) },
     { name: "origins", run: (guildId, channelId, messageIds): Promise<number> => withSessionMessageOrigins(messageOriginStore).forgetCitingMessages({ guildId, channelId, messageIds }) },
     // Deleting the job row stops a worker already holding it; waiting on each member's queue then
     // makes sure no such worker is still running when this pass completes.

@@ -227,6 +227,10 @@ export interface ObservedMemoryArtifact {
 const observedInputs = (context: MemoryIngestInput["context"]): readonly ProvenanceInput[] | "background" =>
   isGuardedContext(context) ? context.graphInputs() : "background";
 
+export interface DefaultMemoryEngineOptions {
+  readonly allowUnguardedRecall?: boolean;
+}
+
 export class DefaultMemoryEngine implements MemoryEngine {
   private artifactObserver: ((artifact: ObservedMemoryArtifact) => Promise<void>) | null = null;
   public observeArtifacts(observer: (artifact: ObservedMemoryArtifact) => Promise<void>): void { this.artifactObserver = observer; }
@@ -254,9 +258,13 @@ export class DefaultMemoryEngine implements MemoryEngine {
     private readonly sharedMemoryEnabled: (guildId: string) => boolean = () => false,
     private readonly fadingHalfLifeDays: (guildId: string, channelId: string) => number | null = () => null,
     private readonly now: () => number = () => Date.now(),
+    // Recall without a guarded context reads past every audience check. Only tests and offline
+    // tools that hold no conversation may ask for it; production goes through createGuardedMemoryEngine.
+    private readonly options: DefaultMemoryEngineOptions = {},
   ) {}
 
   public async recallAliases(input: MemoryRecallInput): Promise<Pick<MemoryContext, "aliasCandidates" | "aliasSources">> {
+    if (!input.context && this.options.allowUnguardedRecall !== true) return {};
     await checkMemoryContext(input.context);
     if (input.context) {
       if (input.guildId !== input.context.scope.guildId || input.channelId !== input.context.scope.channelId ||
@@ -279,6 +287,7 @@ export class DefaultMemoryEngine implements MemoryEngine {
   }
 
   public async recall(input: MemoryRecallInput): Promise<MemoryContext> {
+    if (!input.context && this.options.allowUnguardedRecall !== true) return { memories: [], causalChains: [] };
     const started = performance.now();
     await checkMemoryContext(input.context);
     if (input.context) {
@@ -477,7 +486,7 @@ export class DefaultMemoryEngine implements MemoryEngine {
       related = await this.repository.findRelatedSubjects({
         guildId: input.guildId, channelId: input.channelId, subjectIds: input.subjectIds,
         maxHops: this.limits.maxRelationHops,
-        ...(input.context ? { context: input.context, now: input.now } : {}),
+        ...(input.context ? { context: input.context, now: input.now } : { unguarded: true as const }),
       });
     } catch (error) {
       this.logger?.warn({ ...safeFailure(error), guildId: input.guildId }, "Related-subject lookup failed; recall proceeds without relational boost");

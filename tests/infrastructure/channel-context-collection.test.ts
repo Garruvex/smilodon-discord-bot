@@ -31,7 +31,7 @@ function fixture(): {
       inGuild: (): boolean => true, system: false } as unknown as Message);
   }
   const eligibility = new SocialChatEligibility({ ownerUserIds: new Set() } as unknown as ApplicationConfiguration,
-    { find: () => profile } as unknown as GuildConfigurationProvider, { record: vi.fn(), find: vi.fn().mockResolvedValue(null) }, null);
+    { find: () => profile } as unknown as GuildConfigurationProvider, { record: vi.fn(), find: vi.fn().mockResolvedValue(null), forgetCitingMessages: vi.fn().mockResolvedValue(0) }, null);
   eligibility.bindGuardedForgetPolicy((message) => Promise.resolve(forgotten.has(message.id)));
   const reader = new DiscordChannelHistoryReader({ channels: { fetch: (): Promise<object> => Promise.resolve(channel) } } as unknown as Client, eligibility);
   return { reader, profile, members, forgotten, revoke: (): void => { readable = false; },

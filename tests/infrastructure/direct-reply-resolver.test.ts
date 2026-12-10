@@ -28,7 +28,7 @@ describe("bounded direct reply resolution", () => {
   it("checks a cached bot author's origin so utility output is not a direct reply", async () => {
     const fetch = vi.fn(); const message = source(fetch);
     Object.assign(message, { mentions: { repliedUser: { id: "bot", bot: true } } });
-    const origins = (origin: string | null): MessageOriginStore => ({ record: vi.fn(),
+    const origins = (origin: string | null): MessageOriginStore => ({ record: vi.fn(), forgetCitingMessages: vi.fn().mockResolvedValue(0),
       find: () => Promise.resolve(origin ? { messageId: "target", guildId: "guild", channelId: "channel", origin, sourceMessageId: null, createdAt: 1 } as MessageOriginRecord : null) });
     expect(await resolvesReplyToBot(message, "bot", origins("link_fix"))).toBe(false);
     expect(await resolvesReplyToBot(message, "bot", origins("chat"))).toBe(true);
