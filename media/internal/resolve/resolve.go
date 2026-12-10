@@ -125,6 +125,14 @@ func (s *Service) PlayableRef(ctx context.Context, ref string) (string, error) {
 		return found.ref, nil
 	}
 	value, err, _ := s.group.Do("match:"+ref, func() (any, error) {
+		// A match that finished between the check above and this flight
+		// starting has already left the group: reuse it, don't search again.
+		s.mu.Lock()
+		found, matched := s.matched[ref]
+		s.mu.Unlock()
+		if matched && s.clock().Sub(found.matched) < songTTL {
+			return found.ref, nil
+		}
 		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		song := cachedSong.song
@@ -192,7 +200,16 @@ func (s *Service) MediaAndSource(ctx context.Context, ref string, fresh bool) (y
 	if ok && !fresh && s.clock().Sub(cached.resolved) < s.MediaTTL {
 		return cached.media, source, nil
 	}
+	asked := s.clock()
 	value, err, _ := s.group.Do(ref, func() (any, error) {
+		// A resolve that finished after the check above has already left
+		// the group: reuse it (for fresh, only one newer than this call).
+		s.mu.Lock()
+		cached, ok := s.media[ref]
+		s.mu.Unlock()
+		if ok && s.clock().Sub(cached.resolved) < s.MediaTTL && (!fresh || !cached.resolved.Before(asked)) {
+			return cached.media, nil
+		}
 		// Shared by every caller waiting on this ref, so one caller giving
 		// up (a skip) mustn't cancel it for the others.
 		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
