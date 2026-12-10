@@ -25,6 +25,10 @@ import (
 // doesn't delay the start.
 const ChunkBytes = 10 << 20
 
+// maxResumes is how many dropped connections in a row are resumed from the
+// byte they reached before the read fails.
+const maxResumes = 3
+
 // Applies reports whether rawURL is one this package should read: https on
 // a host that throttles open-ended reads.
 func Applies(rawURL string) bool {
@@ -69,7 +73,9 @@ type Reader struct {
 	// complete is set when the resource was read to its end (not when the
 	// reader was closed or failed).
 	complete bool
-	err      error // the last request error, for logs
+	// Drops resumed in a row without any data between them.
+	resumes int
+	err     error // the last request error, for logs
 }
 
 // Err is the error that stopped the reader, if any. ffmpeg only reports
@@ -130,6 +136,18 @@ func (r *Reader) Read(p []byte) (int, error) {
 		}
 		n, err := r.body.Read(p)
 		r.offset += int64(n)
+		if n > 0 {
+			r.resumes = 0
+		}
+		if err != nil && !errors.Is(err, io.EOF) && r.total >= 0 && r.ctx.Err() == nil && r.resumes < maxResumes {
+			// The host dropped the connection mid-range (seen live as a
+			// "connection reset by peer"): ask again from the byte reached,
+			// so the song plays on and can still be saved whole.
+			_ = r.body.Close()
+			r.body = nil
+			r.resumes++
+			err = nil
+		}
 		if errors.Is(err, io.EOF) {
 			_ = r.body.Close()
 			r.body = nil

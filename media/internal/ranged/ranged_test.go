@@ -95,3 +95,42 @@ func TestRefusesRedirectsElsewhere(t *testing.T) {
 		t.Fatal("redirect to another host was allowed")
 	}
 }
+
+// dropOnce serves data with ranges, but cuts the first response off after
+// cut bytes, like a host resetting the connection.
+func dropOnce(t *testing.T, data []byte, cut int) *httptest.Server {
+	t.Helper()
+	dropped := false
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var start, end int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			t.Errorf("range %q", r.Header.Get("Range"))
+		}
+		if end >= len(data) {
+			end = len(data) - 1
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		if !dropped {
+			dropped = true
+			_, _ = w.Write(data[start : start+cut])
+			w.(http.Flusher).Flush()
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+			return
+		}
+		_, _ = w.Write(data[start : end+1])
+	}))
+}
+
+func TestReaderResumesADroppedConnection(t *testing.T) {
+	data := bytes.Repeat([]byte("abcdefghij"), 10_000)
+	srv := dropOnce(t, data, 30_000)
+	defer srv.Close()
+	r := New(context.Background(), srv.Client(), srv.URL, nil)
+	got, err := io.ReadAll(r)
+	if err != nil || !bytes.Equal(got, data) || !r.Complete() {
+		t.Errorf("read %d of %d bytes, complete %v, err %v", len(got), len(data), r.Complete(), err)
+	}
+}
