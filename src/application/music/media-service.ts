@@ -34,7 +34,8 @@ export interface MediaStreamOptions {
 export interface MediaService {
   resolve(query: string, signal?: AbortSignal): Promise<MediaResolveResult>;
   search(text: string, limit: number, signal?: AbortSignal): Promise<readonly MediaTrack[]>;
-  // Fire and forget: keeps exactly these refs warm for this bot.
+  // Fire and forget: downloads these refs into the shared song cache ahead
+  // of playing them. Add-only; nothing is ever un-asked.
   prefetch(refs: readonly string[]): void;
   openStream(ref: string, options: MediaStreamOptions, signal: AbortSignal): Promise<Readable>;
 }

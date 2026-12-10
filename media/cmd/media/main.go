@@ -1,11 +1,13 @@
 // Command media is the shared media service: it resolves queries, keeps a
-// short-lived prefetch cache and streams Ogg Opus to the bots. See
+// shared cache of songs' audio and streams Ogg Opus to the bots. See
 // docs/music-backend-replacement-plan.md §3.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/cache"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/config"
+	"github.com/Garruvex/smilodon-discord-bot/media/internal/ranged"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/resolve"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/server"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/sources"
@@ -53,7 +56,13 @@ func run(log *slog.Logger) error {
 	ytdlpClient := ytdlp.NewClient(cfg.YtDlpPath, cfg.YtDlpArgs, 2)
 	resolver := &resolve.Service{Registry: registry, YtDlp: ytdlpClient, PlaylistLimit: cfg.PlaylistLimit, MediaTTL: time.Hour}
 
-	trackCache, err := cache.New(cache.Config{Dir: cfg.CacheDir, MaxBytes: cfg.CacheMaxBytes, TTL: cfg.CacheTTL, Workers: 2},
+	// What may be kept: whole songs up to an hour from a source whose
+	// links don't expire (no livestreams, DJ mixes or signed uploads).
+	cacheable := func(ref string, media ytdlp.Media) bool {
+		source, _, err := registry.ParseRef(ref)
+		return err == nil && source.Cacheable() && !media.IsLive && media.DurationMs > 0 && media.DurationMs <= maxCachedMs
+	}
+	trackCache, err := cache.New(cache.Config{Dir: cfg.CacheDir, MaxBytes: cfg.CacheMaxBytes, MaxFileBytes: maxFileBytes, Workers: 2},
 		func(ctx context.Context, ref, dest string) error {
 			ref, err := resolver.PlayableRef(ctx, ref)
 			if err != nil {
@@ -63,11 +72,17 @@ func run(log *slog.Logger) error {
 			if err != nil {
 				return err
 			}
-			if !source.Cacheable() || media.IsLive || media.DurationMs == 0 || media.DurationMs > 60*60*1000 {
+			if !cacheable(ref, media) {
 				return cache.ErrNotCacheable
 			}
+			// The media URL is already resolved (and shared with the stream
+			// that plays it): read it directly rather than running yt-dlp
+			// again, which would also hold one of its few slots.
+			if ranged.Applies(media.StreamURL) {
+				return downloadRanged(ctx, media, dest)
+			}
 			_, target, _ := registry.ParseRef(ref)
-			return ytdlpClient.Download(ctx, source.URLFor(target.ID, false), dest, 200<<20)
+			return ytdlpClient.Download(ctx, source.URLFor(target.ID, false), dest, maxFileBytes)
 		}, log)
 	if err != nil {
 		return err
@@ -76,11 +91,15 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	trackCache.Start(ctx)
+	seekProxy, err := ranged.StartProxy(ctx, nil, log)
+	if err != nil {
+		return err
+	}
 
 	srv := &server.Server{
-		Tokens: cfg.Tokens, Resolver: resolver, Cache: trackCache,
-		Transcoder: transcode.New(cfg.FfmpegPath, cfg.MaxStreams), Log: log,
-		ResolveLimit: 30 * time.Second, RatePerMinute: 60,
+		Tokens: cfg.Tokens, Resolver: resolver, Cache: sharedCache{trackCache},
+		Transcoder: transcode.New(cfg.FfmpegPath, cfg.MaxStreams), SeekProxy: seekProxy, Cacheable: cacheable,
+		Log: log, ResolveLimit: 30 * time.Second, RatePerMinute: 60,
 	}
 	httpServer := &http.Server{
 		Addr:              cfg.Addr,
@@ -112,6 +131,46 @@ func run(log *slog.Logger) error {
 		return nil
 	}
 	return err
+}
+
+const (
+	maxCachedMs  = 60 * 60 * 1000
+	maxFileBytes = 200 << 20
+)
+
+// sharedCache adapts cache.Cache to the server's interface.
+type sharedCache struct{ *cache.Cache }
+
+func (c sharedCache) Saver(ref string) server.Saver {
+	if w := c.NewWriter(ref); w != nil {
+		return w
+	}
+	return nil
+}
+
+// downloadRanged saves media's audio to dest with full-speed range reads.
+func downloadRanged(ctx context.Context, media ytdlp.Media, dest string) (err error) {
+	file, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	reader := ranged.New(ctx, nil, media.StreamURL, media.Headers)
+	defer func() { _ = reader.Close() }()
+	n, err := io.Copy(file, io.LimitReader(reader, maxFileBytes+1))
+	switch {
+	case err != nil:
+		return err
+	case n > maxFileBytes:
+		return cache.ErrNotCacheable
+	case !reader.Complete():
+		return fmt.Errorf("download ended early after %d bytes", n)
+	}
+	return nil
 }
 
 // metadataSources builds the metadata-only services MUSIC_SOURCES enables.

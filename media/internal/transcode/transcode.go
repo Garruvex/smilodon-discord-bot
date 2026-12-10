@@ -23,6 +23,9 @@ type Input struct {
 	Reader  io.Reader
 	Headers map[string]string
 	IsLive  bool
+	// Local marks URL as the media service's own loopback seek proxy
+	// (internal/ranged): plain HTTP and nothing else.
+	Local bool
 }
 
 // Options are the per-stream settings the bot asks for.
@@ -87,6 +90,8 @@ func Args(in Input, opts Options) ([]string, error) {
 		args = append(args, "-protocol_whitelist", "pipe")
 	case in.File != "":
 		args = append(args, "-protocol_whitelist", "file")
+	case in.Local:
+		args = append(args, "-protocol_whitelist", "http,tcp")
 	default:
 		args = append(args, "-protocol_whitelist", "https,http,tls,tcp,crypto,hls,data",
 			"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5")

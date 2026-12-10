@@ -31,6 +31,10 @@ export const filterSpeed: Readonly<Record<MusicFilterPreset, number>> = {
 };
 
 const maxReopenAttempts = 3;
+// A stream that played this long before dropping was healthy: the next
+// drop starts a fresh count. Otherwise a 24/7 livestream (its links expire
+// every few hours) or a long mix would be skipped after its fourth drop.
+const healthyPlaybackMs = 30_000;
 // A non-live stream that ends this far before the track's length ended
 // early (a dropped connection), not because the song finished.
 const earlyEndToleranceMs = 5_000;
@@ -210,7 +214,6 @@ export class GuildPlayer {
     this.generation += 1;
     this.opening?.abort();
     this.queue.reset();
-    this.options.media.prefetch([]);
     this.options.session.destroy();
     this.emit({ type: "destroyed", reason });
   }
@@ -316,6 +319,7 @@ export class GuildPlayer {
     const position = this.positionMs;
     const endedEarly = item.track.isLive || position < item.track.durationMs - earlyEndToleranceMs;
     if (reason === "error" || endedEarly) {
+      if (this.options.session.playedMs >= healthyPlaybackMs) this.failures = 0;
       // Reopen where it stopped (a livestream at its live edge).
       await this.retryOrSkip(item, item.track.isLive ? 0 : position, new Error(`stream ended (${reason})`));
       return;

@@ -53,7 +53,7 @@ paths:
             schema: { $ref: "#/components/schemas/PrefetchRequest" }
       responses:
         "202":
-          description: Accepted. Exactly these refs are kept warm for the calling bot.
+          description: Accepted. These refs are downloaded into the shared song cache if they aren't there yet.
   /v1/stream:
     get:
       operationId: stream

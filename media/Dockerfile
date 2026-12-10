@@ -35,7 +35,8 @@ RUN case "${YT_DLP_VERSION:+v}${YT_DLP_SHA256:+s}" in v|s) echo "Set YT_DLP_VERS
   && test -n "$entry" && chmod -R a+rX,go-w /opt/yt-dlp && chmod 0555 "$entry" \
   && ln -s "$entry" /usr/local/bin/yt-dlp \
   && /usr/local/bin/yt-dlp --version \
-  && adduser -D -H -u 10001 media
+  && adduser -D -H -u 10001 media \
+  && mkdir -p /cache/audio && chown 10001:10001 /cache/audio && chmod 0700 /cache/audio
 COPY --from=build /out/media /usr/local/bin/media
 ENV MUSIC_CACHE_DIR=/cache/audio \
   XDG_CACHE_HOME=/cache/yt-dlp \

@@ -16,7 +16,7 @@ func TestDefaultsAndTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Addr != ":8080" || cfg.CacheMaxBytes != 512<<20 || cfg.PlaylistLimit != 100 || len(cfg.Tokens) != 2 {
+	if cfg.Addr != ":8080" || cfg.CacheMaxBytes != 2048<<20 || cfg.PlaylistLimit != 100 || len(cfg.Tokens) != 2 {
 		t.Errorf("%+v", cfg)
 	}
 	if strings.Join(cfg.YtDlpArgs, " ") != "--cookies /run/secrets/c" {
