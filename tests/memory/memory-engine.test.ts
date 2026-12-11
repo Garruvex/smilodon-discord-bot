@@ -6,9 +6,10 @@ import { describe, expect, it } from "vitest";
 
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine, defaultMemoryEngineLimits, type MemoryEngineLimits } from "../../src/application/memory/memory-engine.js";
+import { defaultMemoryEngineLimits, type MemoryEngineLimits } from "../../src/application/memory/memory-engine.js";
 import type { MemoryEngine, MemoryRepository, ProposedMemory } from "../../src/application/memory/memory.js";
 import type { EmbeddingsClient } from "../../src/application/chat/embeddings-client.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 function engineWithRepository(
   limits?: Partial<MemoryEngineLimits>,
@@ -17,7 +18,7 @@ function engineWithRepository(
   const directory = mkdtempSync(join(tmpdir(), "sqlite-memory-engine-"));
   const connection = createSqliteDatabaseConnection(directory);
   const repository = new SqliteMemoryRepository(connection.database);
-  const memoryEngine = new DefaultMemoryEngine(
+  const memoryEngine = unguardedMemoryEngine(
     repository, embeddingsClient ?? null, null,
     limits ? { ...defaultMemoryEngineLimits, ...limits } : undefined,
     null, null, null, () => true,
@@ -32,7 +33,7 @@ function engine(limits?: Partial<MemoryEngineLimits>, embeddingsClient?: Embeddi
 describe("DefaultMemoryEngine.ingest — channel-mode enforcement", () => {
   it.each(["live", "consolidation"] as const)("rejects effective bot asserters including per-fact overrides (%s)", async (source) => {
     const { repository } = engineWithRepository();
-    const memoryEngine = new DefaultMemoryEngine(repository, null, null, defaultMemoryEngineLimits, null, null,
+    const memoryEngine = unguardedMemoryEngine(repository, null, null, defaultMemoryEngineLimits, null, null,
       (id) => Promise.resolve(id === "bot"));
     const proposal: ProposedMemory = {
       action: "upsert", audience: "private", kind: "preference", ownerUserId: "bot",

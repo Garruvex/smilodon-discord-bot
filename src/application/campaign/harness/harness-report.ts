@@ -145,6 +145,9 @@ export function summarizeRun(run: HarnessRun, pricing?: TokenPricing): HarnessRe
       dialogue: latencyOf(run.calls, "dialogue"),
       utilityCast: latencyOf(run.calls, "utilityCast"),
       hazard: latencyOf(run.calls, "hazard"),
+      chronicler: latencyOf(run.calls, "chronicler"),
+      noteJudge: latencyOf(run.calls, "noteJudge"),
+      auditor: latencyOf(run.calls, "auditor"),
     },
     maxContextTokens: Math.max(0, ...run.calls.map((call) => call.contextTokens)),
     usage: {
@@ -155,6 +158,9 @@ export function summarizeRun(run: HarnessRun, pricing?: TokenPricing): HarnessRe
       dialogue: tokenTotals(run.calls, "dialogue"),
       utilityCast: tokenTotals(run.calls, "utilityCast"),
       hazard: tokenTotals(run.calls, "hazard"),
+      chronicler: tokenTotals(run.calls, "chronicler"),
+      noteJudge: tokenTotals(run.calls, "noteJudge"),
+      auditor: tokenTotals(run.calls, "auditor"),
     },
     models: [...new Set(run.calls.flatMap((call) => (call.model === null ? [] : [call.model])))],
     promptVersions: [...new Set(run.calls.flatMap((call) => (call.promptVersion === null ? [] : [call.promptVersion])))],
@@ -267,9 +273,12 @@ function transcript(run: HarnessRun): string[] {
 }
 
 function targetResults(run: HarnessRun, perHero: HarnessReport["perHero"]): TargetResults {
-  const rounds = [...new Set(run.calls.filter((call) => call.call !== "flourish").map((call) => call.roundNumber))];
+  // Flourishes, story summaries and scene-note judgments run as their own jobs, not while a round resolves.
+  // The narration auditor does run before a line is posted, so it counts.
+  const onRoundPath = (call: ModelCall): boolean => call.call !== "flourish" && call.call !== "chronicler" && call.call !== "noteJudge";
+  const rounds = [...new Set(run.calls.filter(onRoundPath).map((call) => call.roundNumber))];
   const totals = rounds.map((round) =>
-    run.calls.filter((call) => call.call !== "flourish" && call.roundNumber === round).reduce((sum, call) => sum + call.milliseconds, 0),
+    run.calls.filter((call) => onRoundPath(call) && call.roundNumber === round).reduce((sum, call) => sum + call.milliseconds, 0),
   );
   const sorted = [...totals].sort((a, b) => a - b);
   const at = (quantile: number): number => sorted[Math.min(sorted.length - 1, Math.floor(quantile * sorted.length))] ?? 0;

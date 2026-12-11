@@ -9,11 +9,12 @@ import { readMigrationFiles } from "drizzle-orm/migrator";
 
 import { MemoryLookupTool } from "../../src/application/chat/tools/memory-lookup-tool.js";
 import type { ChatToolContext } from "../../src/application/chat/tools/chat-tool.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import type { RepositoryIngestInput } from "../../src/application/memory/memory.js";
 import { createSqliteDatabaseConnection, type SqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import * as schema from "../../src/infrastructure/database/sqlite-schema.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const connections: SqliteDatabaseConnection[] = [];
 afterEach(() => { for (const connection of connections.splice(0)) connection.close(); });
@@ -22,7 +23,7 @@ function setup(): { connection: SqliteDatabaseConnection; repository: SqliteMemo
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "module-isolation-")));
   connections.push(connection);
   const repository = new SqliteMemoryRepository(connection.database);
-  return { connection, repository, engine: new DefaultMemoryEngine(repository) };
+  return { connection, repository, engine: unguardedMemoryEngine(repository) };
 }
 
 function record(overrides: Partial<RepositoryIngestInput> = {}): RepositoryIngestInput {

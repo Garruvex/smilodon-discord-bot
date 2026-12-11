@@ -1,4 +1,5 @@
 import * as dns from "node:dns";
+import { BlockList, isIP } from "node:net";
 import { Agent, fetch as undiciFetch, type Dispatcher, type Response as UndiciResponse } from "undici";
 
 const allowedProtocols = new Set(["http:", "https:"]);
@@ -20,26 +21,57 @@ export type FetchLinkResult =
 // Blocks the private/loopback/link-local/reserved ranges a public web-link
 // fetcher must never be allowed to reach — these are the addresses an SSRF
 // attempt targets (internal services, cloud metadata endpoints, localhost).
-function isPrivateAddress(address: string, family: number): boolean {
-  if (family === 4) {
-    const parts = address.split(".").map(Number);
-    if (parts.length !== 4 || parts.some((part) => Number.isNaN(part))) return true;
-    const [a = 0, b = 0] = parts;
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // carrier-grade NAT
-    return false;
+const blockedIpv4: readonly (readonly [string, number])[] = [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12],
+  ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15],
+  ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
+];
+const blockedIpv6: readonly (readonly [string, number])[] = [
+  ["::", 128], ["::1", 128], ["100::", 64], ["2001:db8::", 32], ["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8],
+];
+const blockList = new BlockList();
+for (const [network, prefix] of blockedIpv4) blockList.addSubnet(network, prefix, "ipv4");
+for (const [network, prefix] of blockedIpv6) blockList.addSubnet(network, prefix, "ipv6");
+
+// Eight 16-bit groups, or null when the text is not an IPv6 address.
+function ipv6Groups(address: string): number[] | null {
+  if (isIP(address) !== 6) return null;
+  let text = address.toLowerCase();
+  const dotted = text.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (dotted?.[1]) {
+    const [a = 0, b = 0, c = 0, d = 0] = dotted[1].split(".").map(Number);
+    text = `${text.slice(0, -dotted[1].length)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
   }
-  const normalized = address.toLowerCase();
-  if (normalized === "::1" || normalized === "::") return true;
-  if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true; // fc00::/7
-  if (normalized.startsWith("fe8") || normalized.startsWith("fe9")
-    || normalized.startsWith("fea") || normalized.startsWith("feb")) return true; // fe80::/10
-  const mapped = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped?.[1]) return isPrivateAddress(mapped[1], 4);
-  return false;
+  const [head = "", tail] = text.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? left : [...left, ...Array<string>(8 - left.length - right.length).fill("0"), ...right];
+  return groups.length === 8 ? groups.map((group) => parseInt(group, 16)) : null;
+}
+
+function ipv4FromGroups(high: number, low: number): string {
+  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
+}
+
+// IPv6 forms that carry an IPv4 address a gateway may forward to: IPv4-mapped, IPv4-compatible,
+// NAT64 (64:ff9b::/96) and 6to4 (2002::/16).
+function embeddedIpv4(address: string): string | null {
+  const groups = ipv6Groups(address);
+  if (groups === null) return null;
+  const [g0, g1, g2, g3, g4, g5, g6 = 0, g7 = 0] = groups;
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || g5 === 0) && (g6 !== 0 || g7 > 1)) return ipv4FromGroups(g6, g7);
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return ipv4FromGroups(g6, g7);
+  if (g0 === 0x2002) return ipv4FromGroups(g1 ?? 0, g2 ?? 0);
+  return null;
+}
+
+// Exported for tests.
+export function isPrivateAddress(address: string, family: number): boolean {
+  if (family === 4) return isIP(address) !== 4 || blockList.check(address, "ipv4");
+  if (isIP(address) !== 6) return true;
+  const inner = embeddedIpv4(address);
+  if (inner !== null && blockList.check(inner, "ipv4")) return true;
+  return blockList.check(address, "ipv6");
 }
 
 // Rejects the resolved address at actual TCP-connect time (not just during

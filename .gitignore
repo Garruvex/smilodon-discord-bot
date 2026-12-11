@@ -22,3 +22,6 @@ private/
 assets/activity/activity.js
 assets/activity/styles.css
 assets/activity/i18n/
+
+# Local review scratch copies (contain node_modules and source snapshots)
+.review-b-*/

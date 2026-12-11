@@ -22,6 +22,7 @@ function fixture(): { profile: GuildConfiguration; records: Map<string, MessageO
   const origins: MessageOriginStore = {
     record: (input) => { records.set(input.messageId, input); return Promise.resolve(); },
     find: (guild, channel, id) => Promise.resolve(records.get(id)?.guildId === guild && records.get(id)?.channelId === channel ? records.get(id)! : null),
+    forgetCitingMessages: (): Promise<number> => Promise.resolve(0),
   };
   const guard = vi.fn(() => Promise.resolve(false));
   const policy = new SocialChatEligibility(

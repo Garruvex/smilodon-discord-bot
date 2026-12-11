@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { groupObservedAliasRows } from "../../src/application/memory/observed-subject-names.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 describe("source-backed observed names", () => {
   it("does not resolve a two-character Han name inside a longer compound", () => {
@@ -17,7 +18,7 @@ describe("source-backed observed names", () => {
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "observed-names-")));
     try {
       const repo = new SqliteMemoryRepository(connection.database);
-      const engine = new DefaultMemoryEngine(repo, null, null, undefined, null, null, null, () => true);
+      const engine = unguardedMemoryEngine(repo, null, null, undefined, null, null, null, () => true);
       const remember = (userId: string, name: string, now: number): ReturnType<DefaultMemoryEngine["ingest"]> => engine.ingest({
         guildId: "g", channelId: "c", channelMode: "shared", assertedByUserId: userId, sourceMessageId: `m-${now}`, source: "live", now,
         proposals: [{ action: "upsert", audience: "private", kind: "preference", ownerUserId: userId, subjectType: "member",

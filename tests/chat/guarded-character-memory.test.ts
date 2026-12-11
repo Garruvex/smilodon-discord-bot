@@ -13,9 +13,9 @@ import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture
 import { freshDocument, guildId, memoryProvider } from "../helpers/settings-fixtures.js";
 import { GuardedBackgroundContext } from "../../src/application/context/guarded-background-context.js";
 import { CharacterRuntime } from "../../src/application/chat/character-runtime.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { SocialOutputSuppressed } from "../../src/application/chat/message-origin-store.js";
 import { decisionResponse } from "../helpers/conversation-decision-fixtures.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
@@ -30,7 +30,7 @@ describe("guarded learned character sources", () => {
     const message = { id: "source", guildId, channelId: "channel", authorId: "alice", authorDisplayName: "Alice", content: "I enjoy gardening", createdAt: 1000 };
     const reader = { readBatch: vi.fn(), validateBatch: (): Promise<boolean> => Promise.resolve(allowed) };
     const context = await GuardedBackgroundContext.open("summary", [message], reader, () => true);
-    const engine = new DefaultMemoryEngine(repository, null, null, undefined, null, null, null, () => true);
+    const engine = unguardedMemoryEngine(repository, null, null, undefined, null, null, null, () => true);
     const result = await engine.ingest(fixtureMemoryIngest({ guildId, channelId: "channel", channelMode: "shared", ...(scenario === "legacy" ? {} : { context }),
       assertedByUserId: "alice", sourceMessageId: "source", sourceTimestampMs: 1000, source: "consolidation", now: 2000,
       proposals: [{ action: "upsert", audience: "guild", kind: "preference", ownerUserId: null, subjectType: "member", subjectId: "alice",

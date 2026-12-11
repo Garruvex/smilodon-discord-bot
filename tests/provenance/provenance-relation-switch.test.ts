@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GuardedConversationContext, type CitedSource } from "../../src/application/chat/guarded-conversation-context.js";
 import type { ProposedRelation } from "../../src/application/memory/memory.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { ProvenanceAdmissionGate, type ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { ProvenanceShadowWriter } from "../../src/application/provenance/provenance-shadow.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
@@ -15,6 +14,7 @@ import { SqliteMessageRevocationStore } from "../../src/infrastructure/persisten
 import { SqliteProvenanceGraphStore } from "../../src/infrastructure/persistence/sqlite-provenance-graph-store.js";
 import { fixtureRelationIngest } from "../helpers/approved-memory-fixture.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const close: (() => void)[] = [];
 afterEach(() => { for (const cleanup of close.splice(0)) cleanup(); });
@@ -32,7 +32,7 @@ async function channel(): Promise<Channel> {
   const graph = new SqliteProvenanceGraphStore(connection.database);
   const revocations = new SqliteMessageRevocationStore(connection.database);
   const gate = new ProvenanceAdmissionGate(graph);
-  const repository = new SqliteMemoryRepository(connection.database); const engine = new DefaultMemoryEngine(repository);
+  const repository = new SqliteMemoryRepository(connection.database); const engine = unguardedMemoryEngine(repository);
   const writer = new ProvenanceShadowWriter(graph); const recorded: string[] = [];
   engine.observeArtifacts(async (artifact) => { recorded.push(`${artifact.kind}:${await writer.recordArtifact({ ...artifact, at: 4_500 })}`); });
   const fixture = guardedFixture(guardedEvent("edges", 4_000, "Alice owes Bob, and Bob owes Carol"));

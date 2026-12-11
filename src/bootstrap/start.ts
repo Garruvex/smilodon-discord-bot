@@ -27,6 +27,7 @@ import { MemberDepartureService } from "../application/members/member-departure-
 import { MemberWelcomeService } from "../application/members/member-welcome-service.js";
 import { BoostTrackingService } from "../application/members/boost-tracking-service.js";
 import { createActivityServer } from "../infrastructure/activity/activity-server.js";
+import { renderWelcomeCard } from "../infrastructure/discord/members/welcome-card-renderer.js";
 
 const configuration = loadConfiguration();
 const logger = createLogger(configuration);
@@ -167,6 +168,7 @@ const memberDepartureService = new MemberDepartureService(
 const memberWelcomeService = new MemberWelcomeService(
   guildConfigurationProvider,
   logger.child({ component: "member-welcome" }),
+  renderWelcomeCard,
 );
 const boostTrackingService = new BoostTrackingService(persistence.boostHistoryStore);
 deferredGuildSetupService.setService(

@@ -31,7 +31,7 @@ describe("ChatTurnSupport.deliverChatResponse", () => {
     const fixture = guardedFixture();
     const lease = await GuardedConversationContext.open(fixture.port, { count: 40, budget: 12000, burstIds: [] });
     const recorded: MessageOriginRecord[] = [];
-    const support = new ChatTurnSupport(logger(), null, { record: (record): Promise<void> => { recorded.push(record); return Promise.resolve(); }, find: (): Promise<null> => Promise.resolve(null) });
+    const support = new ChatTurnSupport(logger(), null, { record: (record): Promise<void> => { recorded.push(record); return Promise.resolve(); }, find: (): Promise<null> => Promise.resolve(null), forgetCitingMessages: (): Promise<number> => Promise.resolve(0) });
     const sent = { id: "sent", content: "a picture", attachments: new Collection([["output-image", { id: "output-image", size: 10, contentType: "image/png" }]]) } as unknown as Message;
     await support.deliverChatResponse({ sender: { first: () => Promise.resolve(sent), rest: vi.fn() }, text: "a picture", sources: [], images: [image(10)],
       emptyFallbackContent: "empty", maxImageAggregateBytes: oneMiB, contextLease: lease,
@@ -79,7 +79,7 @@ describe("ChatTurnSupport.deliverChatResponse", () => {
   it("never repeats acknowledged sends because delivery bookkeeping failed", async () => {
     const { logger: log, records } = captureDiagnosticLogger();
     const record = vi.fn((): Promise<void> => { throw new Error("SECRET_ORIGIN_FAILURE"); });
-    const support = new ChatTurnSupport(log, null, { record, find: (): Promise<null> => Promise.resolve(null) });
+    const support = new ChatTurnSupport(log, null, { record, find: (): Promise<null> => Promise.resolve(null), forgetCitingMessages: (): Promise<number> => Promise.resolve(0) });
     const first = vi.fn((payload: ChatDeliveryPayload) => Promise.resolve({ id: "sent", content: payload.content } as Message));
     const recordDelivery = vi.fn(() => { throw new Error("SECRET_PROOF_FAILURE"); });
     const result = await support.deliverChatResponse({ sender: { first, rest: vi.fn() }, text: "Hello", sources: [], images: [], emptyFallbackContent: "empty", maxImageAggregateBytes: oneMiB,
@@ -113,7 +113,7 @@ describe("ChatTurnSupport.deliverChatResponse", () => {
   });
   it("binds dependencies separately to each confirmed delivery part", async () => {
     const recorded: MessageOriginRecord[] = [];
-    const support = new ChatTurnSupport(logger(), null, { record: (record): Promise<void> => { recorded.push(record); return Promise.resolve(); }, find: (): Promise<null> => Promise.resolve(null) });
+    const support = new ChatTurnSupport(logger(), null, { record: (record): Promise<void> => { recorded.push(record); return Promise.resolve(); }, find: (): Promise<null> => Promise.resolve(null), forgetCitingMessages: (): Promise<number> => Promise.resolve(0) });
     const text = "word ".repeat(500);
     const proof = captureIncompleteTurnProvenance(decisionRequest(), text)!;
     const contents: string[] = [];

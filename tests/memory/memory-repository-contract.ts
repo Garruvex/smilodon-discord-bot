@@ -191,10 +191,10 @@ export function memoryRepositoryContract(
         relationInput({ fromSubjectId: "bob", toSubjectId: "carol" }),
         relationInput({ toSubjectId: "dave" }),
       ])).toBe(2);
-      const related = await repository.findRelatedSubjects({ guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 2 });
+      const related = await repository.findRelatedSubjects({ unguarded: true, guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 2 });
       expect(related.map((subject) => subject.subjectId)).toEqual(["dave"]);
       await repository.forget({ guildId: "guild", memoryId: module.id });
-      expect((await repository.findRelatedSubjects({ guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 2 }))
+      expect((await repository.findRelatedSubjects({ unguarded: true, guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 2 }))
         .map((subject) => subject.subjectId)).toEqual(["dave"]);
     });
 
@@ -495,7 +495,7 @@ export function memoryRepositoryContract(
       const hash = (input: RelationCreateInput): string => hashContent(memoryRelationPayload(input)!);
       expect(await repository.forgetRelations!({ guildId: "guild", channelId: "general", payloadHashes: [hash(owned), hash(elsewhere)] })).toBe(1);
       expect(await repository.forgetRelations!({ guildId: "guild", channelId: "general", payloadHashes: [] })).toBe(0);
-      const related = async (channelId: string): Promise<string[]> => (await repository.findRelatedSubjects({ guildId: "guild", channelId, subjectIds: ["alice"], maxHops: 1 }))
+      const related = async (channelId: string): Promise<string[]> => (await repository.findRelatedSubjects({ unguarded: true, guildId: "guild", channelId, subjectIds: ["alice"], maxHops: 1 }))
         .map((subject) => subject.subjectId).sort();
       expect(await related("general")).toEqual(["carol"]);
       expect(await related("other")).toEqual(["bob"]);
@@ -504,11 +504,11 @@ export function memoryRepositoryContract(
     it("findRelatedSubjects: a direct relation is found at hop 1, bidirectionally", async () => {
       const repository = await createRepository();
       await repository.createRelations([relationInput({ fromSubjectId: "alice", toSubjectId: "bob" })]);
-      const fromAlice = await repository.findRelatedSubjects({
+      const fromAlice = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 2,
       });
       expect(fromAlice).toEqual([expect.objectContaining({ subjectId: "bob", hopDistance: 1, viaSubjectId: "alice" })]);
-      const fromBob = await repository.findRelatedSubjects({
+      const fromBob = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "general", subjectIds: ["bob"], maxHops: 2,
       });
       expect(fromBob).toEqual([expect.objectContaining({ subjectId: "alice", hopDistance: 1, viaSubjectId: "bob" })]);
@@ -520,11 +520,11 @@ export function memoryRepositoryContract(
         relationInput({ fromSubjectId: "alice", toSubjectId: "guild-x", predicate: "member_of" }),
         relationInput({ fromSubjectId: "guild-x", toSubjectId: "watch", predicate: "hostile_to" }),
       ]);
-      const hop1Only = await repository.findRelatedSubjects({
+      const hop1Only = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 1,
       });
       expect(hop1Only.map((r) => r.subjectId)).toEqual(["guild-x"]);
-      const hop2 = await repository.findRelatedSubjects({
+      const hop2 = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 2,
       });
       expect(hop2).toEqual(expect.arrayContaining([
@@ -537,11 +537,11 @@ export function memoryRepositoryContract(
     it("findRelatedSubjects: an isolated-channel relation only expands in its own channel", async () => {
       const repository = await createRepository();
       await repository.createRelations([relationInput({ isolationChannelId: "dnd-table" })]);
-      const inDnd = await repository.findRelatedSubjects({
+      const inDnd = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "dnd-table", subjectIds: ["alice"], maxHops: 1,
       });
       expect(inDnd).toHaveLength(1);
-      const inGeneral = await repository.findRelatedSubjects({
+      const inGeneral = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 1,
       });
       expect(inGeneral).toHaveLength(0);
@@ -553,7 +553,7 @@ export function memoryRepositoryContract(
         relationInput({ fromSubjectId: "alice", toSubjectId: "bob" }),
         relationInput({ fromSubjectId: "bob", toSubjectId: "alice" }),
       ]);
-      const related = await repository.findRelatedSubjects({
+      const related = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 3,
       });
       expect(related.map((r) => r.subjectId)).toEqual(["bob"]);
@@ -601,7 +601,7 @@ export function memoryRepositoryContract(
         relationInput({ fromSubjectId: "bob", toSubjectId: "carol" }),
       ]);
       await repository.forget({ guildId: "guild", ownerUserId: "alice", subjectId: "alice" });
-      const fromBob = await repository.findRelatedSubjects({
+      const fromBob = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "general", subjectIds: ["bob"], maxHops: 1,
       });
       expect(fromBob.map((r) => r.subjectId)).toEqual(["carol"]);
@@ -681,7 +681,7 @@ export function memoryRepositoryContract(
       const repository = await createRepository();
       expect(await repository.createRelations([relationInput()])).toBe(1);
       expect(await repository.createRelations([relationInput({ now: 2_000 }), relationInput({ toSubjectId: "carol" })])).toBe(1);
-      const related = await repository.findRelatedSubjects({
+      const related = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 1,
       });
       expect(related.map((r) => r.subjectId).sort()).toEqual(["bob", "carol"]);
@@ -693,7 +693,7 @@ export function memoryRepositoryContract(
         relationInput({ fromSubjectId: "alice", toSubjectId: "bob", kind: "association", now: 1_000 }),
         relationInput({ fromSubjectId: "bob", toSubjectId: "alice", kind: "consequence", predicate: "owes", now: 2_000 }),
       ]);
-      const related = await repository.findRelatedSubjects({
+      const related = await repository.findRelatedSubjects({ unguarded: true,
         guildId: "guild", channelId: "general", subjectIds: ["alice"], maxHops: 1,
       });
       expect(related).toHaveLength(2);

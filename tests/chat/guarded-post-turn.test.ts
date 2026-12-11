@@ -11,13 +11,13 @@ import { PersonaDriftStore } from "../../src/application/chat/persona-drift-stor
 import { personaDriftPayload } from "../../src/application/chat/persona-drift-provenance.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import { decisionRequest } from "../helpers/conversation-decision-fixtures.js";
 import { conversationConfiguration } from "../../src/application/context/conversation-configuration.js";
 import { guardedToolResourcePort } from "../../src/application/chat/guarded-tool-gateway.js";
 import { ConversationModelGateway } from "../../src/application/context/conversation-model-gateway.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
@@ -45,7 +45,7 @@ describe("guarded post-delivery processing", () => {
     if (scenario === "persistence_disabled") fixture.port.persist = false;
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-post-"))); cleanup.push(() => connection.close());
     const repository = new SqliteMemoryRepository(connection.database);
-    const memory = new DefaultMemoryEngine(repository, null, null, undefined, null, null, null, () => scenario !== "sharing_disabled");
+    const memory = unguardedMemoryEngine(repository, null, null, undefined, null, null, null, () => scenario !== "sharing_disabled");
     const drift = new PersonaDriftStore(mkdtempSync(join(tmpdir(), "guarded-drift-")));
     // Production's dual-write: stored claims and drift are published to the graph as they are written.
     const graph = fixtureGraph(fixture, { memories: repository });

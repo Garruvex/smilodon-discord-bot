@@ -102,7 +102,7 @@ export function withProvenanceShadow(store: MessageOriginStore, writer: Provenan
   onFailure: (error: unknown) => void): MessageOriginStore {
   return {
     ...(store.invalidateContextSubject ? { invalidateContextSubject: (guildId: string, userId: string) => store.invalidateContextSubject!(guildId, userId) } : {}),
-    ...(store.forgetCitingMessages ? { forgetCitingMessages: (input: { guildId: string; channelId: string; messageIds: readonly string[] }) => store.forgetCitingMessages!(input) } : {}),
+    forgetCitingMessages: (input) => store.forgetCitingMessages(input),
     find: (guildId, channelId, messageId) => store.find(guildId, channelId, messageId),
     recordSessionGraph: async (input, inputs, expiresAt): Promise<void> => {
       try { await writer.recordReplyPart(input, inputs, expiresAt); } catch (error) { onFailure(error); }

@@ -8,13 +8,14 @@ import { createSqliteDatabaseConnection } from "../../src/infrastructure/databas
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
 import { SqliteMessageOriginStore } from "../../src/infrastructure/persistence/sqlite-message-origin-store.js";
 import { SqliteMessageRevocationStore } from "../../src/infrastructure/persistence/sqlite-message-revocation-store.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { GuardedBackgroundContext } from "../../src/application/context/guarded-background-context.js";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { DeletedMessageRevocations, type RevocationCleanupStep } from "../../src/application/chat/deleted-message-revocations.js";
 import type { MessageRevocationStore } from "../../src/application/chat/message-revocation-store.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import type { MemoryIngestInput } from "../../src/application/memory/memory.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const close: (() => void)[] = [];
 afterEach(() => { for (const cleanup of close.splice(0)) cleanup(); });
@@ -33,7 +34,7 @@ function open(directory: string): Stores {
   const done = (): void => { if (!closed) { closed = true; connection.close(); } }; close.push(done);
   const repository = new SqliteMemoryRepository(connection.database);
   return { repository, origins: new SqliteMessageOriginStore(connection.database), revocations: new SqliteMessageRevocationStore(connection.database),
-    engine: new DefaultMemoryEngine(repository, null, null, undefined, null, null, null, () => true), close: done };
+    engine: unguardedMemoryEngine(repository, null, null, undefined, null, null, null, () => true), close: done };
 }
 // A conversation claim citing "chat-source", a daily-summary claim citing "summary-source", a stored bot
 // reply whose proof cites "chat-source", and a bot reply "bot-reply" that is itself deleted.

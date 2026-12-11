@@ -9,7 +9,6 @@ import { ChannelSummaryScheduler } from "../../src/application/context/channel-s
 import { SqliteChannelSummaryCheckpointStore } from "../../src/infrastructure/persistence/sqlite-channel-summary-checkpoint-store.js";
 import { SqlitePersonalMemoryExtractionQueueStore } from "../../src/infrastructure/persistence/sqlite-personal-memory-extraction-queue-store.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import type {
   ChannelHistoryMessage, ChannelHistoryReadRequest, ChannelHistoryReadResult,
@@ -22,6 +21,7 @@ import type { MemoryEngine } from "../../src/application/memory/memory.js";
 import type { ChannelSummaryCheckpointStore } from "../../src/application/context/channel-summary-checkpoint-store.js";
 import type { PersonalMemoryExtractionQueueStore } from "../../src/application/context/personal-memory-extraction-queue.js";
 import { isBackgroundContext, type GuardedBackgroundContext } from "../../src/application/context/guarded-background-context.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const dayMs = 24 * 60 * 60 * 1_000;
 // Mirrors DiscordChannelHistoryReader's page size so capped-scan tests still
@@ -185,7 +185,7 @@ function testEngine(): {
   const directory = mkdtempSync(join(tmpdir(), "channel-summary-scheduler-"));
   const connection = createSqliteDatabaseConnection(directory);
   return {
-    engine: new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => true),
+    engine: unguardedMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => true),
     checkpointStore: new SqliteChannelSummaryCheckpointStore(connection.database),
     extractionQueue: new SqlitePersonalMemoryExtractionQueueStore(connection.database),
   };

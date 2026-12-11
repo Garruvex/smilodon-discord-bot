@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import type { EmbeddingsClient } from "../../src/application/chat/embeddings-client.js";
-import { DefaultMemoryEngine, defaultMemoryEngineLimits } from "../../src/application/memory/memory-engine.js";
+import { defaultMemoryEngineLimits } from "../../src/application/memory/memory-engine.js";
 import type { CandidateQuery, RecallCandidates } from "../../src/application/memory/memory.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
@@ -14,6 +14,7 @@ import { fixtureMemoryIngest } from "../helpers/approved-memory-fixture.js";
 import type { ProvenanceDecision } from "../../src/application/provenance/provenance-admission.js";
 import { fixtureGraph, type FixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 // The repository's candidate order is a storage detail. Recall must rank every eligible candidate
 // before the prompt budget applies, so the order here is controlled to put the match last.
@@ -41,7 +42,7 @@ async function setup(taught: readonly Taught[], question = "kilimanjaro?"): Prom
 }> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "guarded-recall-ranking-"))); close.push(() => connection.close());
   const repository = new OrderedRepository(connection.database);
-  const engine = new DefaultMemoryEngine(repository, null, null, limits, null, null, null, () => true);
+  const engine = unguardedMemoryEngine(repository, null, null, limits, null, null, null, () => true);
   const fixture = guardedFixture(guardedEvent("question", 90_000, question));
   fixture.actors.set("bob", { id: "bob", displayName: "bob", roleNames: [], kind: "human" });
   const graph = fixtureGraph(fixture, { memories: repository });
@@ -62,7 +63,7 @@ async function setup(taught: readonly Taught[], question = "kilimanjaro?"): Prom
   }
   repository.order = taught.map((entry) => entry.statement);
   return { repository, fixture, sourceOf, graph, recall: async (options = {}): Promise<{ statements: string[]; lineage: string[] }> => {
-    const recaller = new DefaultMemoryEngine(repository, options.embeddings ?? null, (options.logger ?? null) as never, { ...limits, maxSelectedChars: options.maxSelectedChars ?? limits.maxSelectedChars }, null, null, null, () => true);
+    const recaller = unguardedMemoryEngine(repository, options.embeddings ?? null, (options.logger ?? null) as never, { ...limits, maxSelectedChars: options.maxSelectedChars ?? limits.maxSelectedChars }, null, null, null, () => true);
     fixture.port.audienceUserId = options.audienceUserId ?? null;
     const lease = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 12_000, burstIds: [] });
     const result = await recaller.recall({ guildId: "guild", channelId: "channel", userId: "alice", message: question, recentHistory: [],

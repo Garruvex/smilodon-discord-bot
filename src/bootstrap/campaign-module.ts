@@ -25,10 +25,7 @@ import { CampaignPlayController } from "../application/campaign/campaign-play-co
 import { buildActivityLobbyView, buildActivityTableView, canSeeActivityCampaign } from "../application/campaign/activity-view.js";
 import { libraryHeroRef } from "../application/campaign/library/library-types.js";
 import { CampaignRuntime } from "../application/campaign/campaign-runtime.js";
-import { LlmCampaignChronicler } from "../application/campaign/dm/llm-chronicler.js";
 import { LlmCampaignNarrator, LlmCampaignPlanner } from "../application/campaign/dm/llm-dm.js";
-import { LlmNarrationAuditor } from "../application/campaign/dm/llm-narration-auditor.js";
-import { LlmSceneNoteJudge } from "../application/campaign/dm/llm-scene-note-judge.js";
 import type { CampaignNarrator, CampaignPlanner } from "../application/campaign/ports/dm-ports.js";
 import type { CampaignTransaction, CampaignUnitOfWork } from "../application/campaign/ports/campaign-store.js";
 import type { CampaignRecord } from "../application/campaign/ports/campaign-record.js";
@@ -47,6 +44,7 @@ import { OpenAiImageStylizer } from "../infrastructure/campaign/image/openai-ima
 import { FilePortraitStore } from "../infrastructure/campaign/image/file-portrait-store.js";
 import { CharacterPortraits } from "../application/campaign/library/character-portraits.js";
 import { DmJobWorker } from "../application/campaign/workers/dm-job-worker.js";
+import { createDmExtras } from "../application/campaign/dm/dm-extras.js";
 import { RollWorker } from "../application/campaign/workers/roll-worker.js";
 import { TimerWorker } from "../application/campaign/workers/timer-worker.js";
 import type { ApplicationConfiguration } from "../config/configuration.js";
@@ -212,7 +210,7 @@ export function createCampaignModule(input: CampaignModuleInput): CampaignModule
     bus,
     rolls: new RollWorker(unitOfWork, bus, new CryptoRandomSource(), clock),
     timers: new TimerWorker(unitOfWork, bus, clock),
-    dm: new DmJobWorker({ unitOfWork, bus, planner, narrator, ...(model === null ? {} : { chronicler: new LlmCampaignChronicler({ client: model, cacheKey }), noteJudge: new LlmSceneNoteJudge({ client: model, cacheKey }), ...(configuration.campaignNarrationAudit === false ? {} : { auditor: new LlmNarrationAuditor({ client: model, cacheKey }) }) }), adventures, glossaries, rulesets, logger }),
+    dm: new DmJobWorker({ unitOfWork, bus, planner, narrator, ...(model === null ? {} : createDmExtras({ client: model, cacheKey, narrationAudit: configuration.campaignNarrationAudit !== false })), adventures, glossaries, rulesets, logger }),
     delivery: new DeliveryWorker(unitOfWork, presenter, {
       clock,
       onAbandoned: async (key, item): Promise<void> => {

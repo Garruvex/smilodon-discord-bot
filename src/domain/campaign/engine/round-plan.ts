@@ -5,7 +5,7 @@ import { resolveRollMode } from "../dice/roll.js";
 import { hasStealthDisadvantage } from "./gear.js";
 import { dcLadder, isDcTier, isRollModeReason, rollModeReasons } from "../rules/difficulty.js";
 import { abilities } from "../rules/effects.js";
-import type { CampaignState, CheckState, Resolution, RoundState } from "../state/campaign-state.js";
+import type { CheckState, Resolution, RoundState } from "../state/campaign-state.js";
 import { deadlineAfter, type Decision } from "./decision.js";
 import { checkIdFor, rollIdFor, rollTimerId } from "./ids.js";
 import type { Rejection } from "./rejection.js";
@@ -175,28 +175,6 @@ function effectProblems(decision: Decision, proposal: RoundPlanProposal, checkEn
 }
 
 // The effects whose condition held, in the order they were proposed.
-export function firedEffects(state: CampaignState, round: RoundState): readonly PlannedEffect[] {
-  return round.effects.filter(({ when }) => {
-    if (when.kind === "always") return true;
-    if (when.kind === "groupCheck") {
-      const made = Object.values(state.checks).filter((candidate) => candidate.roundNumber === round.number && candidate.result != null);
-      const passed = made.filter((candidate) => candidate.result?.success === true).length;
-      return made.length > 0 && (passed * 2 >= made.length) === when.success;
-    }
-    if (when.kind === "anyCheck") {
-      const results = when.characterIds.flatMap((characterId) => {
-        const result = Object.values(state.checks).find((candidate) => candidate.roundNumber === round.number && candidate.characterId === characterId)?.result;
-        return result == null ? [] : [result];
-      });
-      if (results.length === 0) return false;
-      if (!when.success) return results.every((result) => !result.success);
-      return results.some((result) => result.success && (when.atLeast === undefined || result.roll.total >= when.atLeast));
-    }
-    const check = Object.values(state.checks).find((candidate) => candidate.roundNumber === round.number && candidate.characterId === when.characterId);
-    return check?.result != null && check.result.success === when.success;
-  });
-}
-
 function resolutionProblems(action: PlannedAction): readonly string[] {
   const who = action.characterId;
   const plan = action.resolution;

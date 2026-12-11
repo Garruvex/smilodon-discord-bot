@@ -20,12 +20,12 @@ import type { ExampleExchangeSelector } from "../../src/application/chat/example
 import type { UserCustomizationStore } from "../../src/application/chat/user-customization-store.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import type { MemoryEngine, MemoryRepository } from "../../src/application/memory/memory.js";
 import type { EmbeddingsClient } from "../../src/application/chat/embeddings-client.js";
 import { PersonaDriftStore } from "../../src/application/chat/persona-drift-store.js";
 import { captureIncompleteTurnProvenance } from "../../src/application/chat/context-provenance.js";
 import { decisionRequest } from "../helpers/conversation-decision-fixtures.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 function response(
   text: string,
@@ -50,7 +50,7 @@ function testMemoryEngine(embeddingsClient?: EmbeddingsClient): { engine: Memory
   const directory = mkdtempSync(join(tmpdir(), "chat-conversation-service-"));
   const connection = createSqliteDatabaseConnection(directory);
   const repository = new SqliteMemoryRepository(connection.database);
-  return { engine: new DefaultMemoryEngine(repository, embeddingsClient ?? null, null, undefined, null, null, null, () => true), repository };
+  return { engine: unguardedMemoryEngine(repository, embeddingsClient ?? null, null, undefined, null, null, null, () => true), repository };
 }
 
 function input(message: string): ChatConversationInput {

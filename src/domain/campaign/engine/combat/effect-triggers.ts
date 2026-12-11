@@ -8,7 +8,7 @@ import { resolveRollMode } from "../../dice/roll.js";
 import { naturalRollsOnChecks } from "../../rules/house-rules.js";
 import type { Decision } from "../decision.js";
 import type { Rejection } from "../rejection.js";
-import { activeEncounter } from "./combat-flow.js";
+import { activeEncounter } from "./encounter-queries.js";
 import { applyDamage } from "./resolution.js";
 
 // Effects that act at a turn boundary (poison, burning, a hold that a saving

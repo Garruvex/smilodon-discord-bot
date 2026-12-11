@@ -2,7 +2,7 @@
 import { isPresent, type ResolutionState } from "../../combat/combat-state.js";
 import { deathBurstKey, type AreaAttack } from "../../rules/traits.js";
 import type { Decision } from "../decision.js";
-import { activeEncounter } from "./combat-flow.js";
+import { activeEncounter } from "./encounter-queries.js";
 import { declareResolution } from "./resolution.js";
 
 // Called as an action ends. Declares the burst of the first monster that has died with one still to go off, as a

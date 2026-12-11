@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
-import { ChatStateCommitError, type GuardedChatConversationInput } from "./chat-conversation-service.js";
+import type { GuardedChatConversationInput } from "./chat-conversation-service.js";
+import { ChatStateCommitError } from "./chat-state-commit-error.js";
 import type { ChatRequest, ChatResponse, ChatResponseObserver, PersonalMemoryExtractionAction } from "./chat-provider.js";
 import type { ChatStateStore } from "./chat-state-store.js";
 import type { CharacterRuntime, CharacterPreparedTurn } from "./character-runtime.js";

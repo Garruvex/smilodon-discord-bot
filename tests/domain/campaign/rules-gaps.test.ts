@@ -4,7 +4,7 @@ import { carriedWeight, loadOf } from "../../../src/domain/campaign/character/en
 import { passivePerception } from "../../../src/domain/campaign/character/character-sheet.js";
 import { SeededRandomSource } from "../../../src/application/campaign/random/seeded-random-source.js";
 import { performRoll } from "../../../src/domain/campaign/dice/roll-spec.js";
-import { firedEffects } from "../../../src/domain/campaign/engine/round-plan.js";
+import { firedEffects } from "../../../src/domain/campaign/engine/round-effects.js";
 import type { CampaignState, CheckState, PendingEnvironmentalDamage, RoundState } from "../../../src/domain/campaign/state/campaign-state.js";
 import { alex, borin, jamie, mira, newCampaign, organizer, partyOfThree, reject, run, sam, system, type Step } from "./campaign-fixtures.js";
 import { Fight, skirmish } from "./combat-fixtures.js";

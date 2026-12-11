@@ -1,4 +1,4 @@
-import { fetchBooruPost, type BooruSite } from "../../../infrastructure/booru/booru-client.js";
+import type { BooruClient, BooruSite } from "./ports.js";
 import type { ChatTool, ChatToolContext, ChatToolResult } from "./chat-tool.js";
 import { SocialOutputSuppressed } from "../message-origin-store.js";
 
@@ -14,7 +14,31 @@ const orderTags: Record<NonNullable<BooruSearchToolArgs["order"]>, string> = {
   score: "order:score",
 };
 
+// Tags whose posts are never searched for or shown, on either site. Discord forbids sexualised minors,
+// drawn or not; e621 files that content under these tags (`cub` is an alias of `young`).
+export const excludedBooruTags: readonly string[] = ["young", "cub", "loli", "shota", "child", "toddler", "infant", "underage"];
+const excluded = new Set(excludedBooruTags);
+// e621 refuses searches past 40 tags; the exclusions, order and score floor need the rest.
+const maxQueryTags = 20;
+
+function tagName(token: string): string {
+  return token.replace(/^[-~]+/, "").toLowerCase();
+}
+
+// The model's tags, minus any mention of an excluded tag (so `~young` or `young` cannot widen the
+// search), plus a negation of every excluded tag.
+export function booruSearchTags(query: string | null, orderTag: string): string {
+  const own = (query ?? "").split(/\s+/).filter((token) => token.length > 0 && !excluded.has(tagName(token))).slice(0, maxQueryTags);
+  return [...own, orderTag, "favcount:>100", ...excludedBooruTags.map((tag) => `-${tag}`)].join(" ");
+}
+
+export function hasExcludedBooruTag(post: { readonly tags: Readonly<Record<string, readonly string[]>> }): boolean {
+  return Object.values(post.tags).some((tags) => tags.some((tag) => excluded.has(tag.toLowerCase())));
+}
+
 export class BooruSearchTool implements ChatTool<BooruSearchToolArgs> {
+  public constructor(private readonly client: BooruClient) {}
+
   public readonly name = "search_booru";
   public readonly description =
     "Searches e621/e926 for a furry-art image by tags (e.g. \"wolf solo\", an artist name, a species). " +
@@ -39,11 +63,11 @@ export class BooruSearchTool implements ChatTool<BooruSearchToolArgs> {
         args.order !== null && !(args.order in orderTags)) return { content: "Invalid image search query." };
     const site: BooruSite = ctx.channelIsNsfw ? "e621" : "e926";
     const orderTag = orderTags[args.order ?? "random"];
-    const tags = [args.query, orderTag, "favcount:>100"].filter(Boolean).join(" ");
+    const tags = booruSearchTags(args.query, orderTag);
     try {
-      const post = await fetchBooruPost(site, tags, ctx.signal);
+      const post = await this.client.fetchPost(site, tags, ctx.signal);
       await ctx.beforeModelAttempt?.(); ctx.signal?.throwIfAborted();
-      if (!post) return { content: "No results found for that search." };
+      if (!post || hasExcludedBooruTag(post)) return { content: "No results found for that search." };
       return {
         content: JSON.stringify({
           site,

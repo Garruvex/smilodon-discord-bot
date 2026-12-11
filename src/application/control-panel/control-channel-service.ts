@@ -40,12 +40,19 @@ import { defaultLanguage } from "../i18n/language.js";
 import { textForGuild } from "../i18n/guild-text.js";
 import { texts, type Texts } from "../i18n/texts.js";
 import { renderProgressBar } from "./progress-bar-renderer.js";
-import type { ApplicationEmojiCatalog } from "../../infrastructure/discord/application-emoji-catalog.js";
+import type { CustomProgressBarTheme } from "../../config/guild-configuration.js";
 import {
   createQueuedTrackCard,
   failedMusicRequestLifetimeMs,
   queuedTrackCardLifetimeMs,
-} from "../../infrastructure/discord/music/queued-track-card.js";
+} from "./queued-track-card.js";
+
+// The bot's own uploaded emojis, as the panel uses them (infrastructure: ApplicationEmojiCatalog).
+export interface PanelEmojiCatalog {
+  getEmojiTag(name: string): string | null;
+  getYohtaTheme(): CustomProgressBarTheme | null;
+  hasEmoji(emojiId: string): boolean;
+}
 import {
   PanelRefreshCoordinator,
   type PanelRefreshOptions,
@@ -203,7 +210,7 @@ export class ControlChannelService {
     private readonly stateStore: ControlPanelStateStore,
     private readonly playerGateway: MusicPlayerGateway,
     private readonly playbackService: PlaybackService,
-    private readonly applicationEmojiCatalog: ApplicationEmojiCatalog,
+    private readonly applicationEmojiCatalog: PanelEmojiCatalog,
     private readonly logger: Logger,
     eventBus: MusicEventBus,
     // Shared with any other feature that edits messages repeatedly; a

@@ -25,7 +25,8 @@ export function relationFromRow(row: StoredRelation): MemoryRelation {
 }
 export async function authorizedRelationRows<T extends StoredRelation>(rows: readonly T[], query: RelatedSubjectsQuery,
   resolveMemory: (id: string) => Promise<Memory | null>): Promise<readonly (T & { sourceRelation?: MemoryRelation })[]> {
-  if (!query.context) return rows;
+  // Fail closed: an unauthorized read must be asked for by name, never by leaving the context out.
+  if (!query.context) return query.unguarded === true ? rows : [];
   if (!isGuardedContext(query.context)) throw new SocialOutputSuppressed();
   const supportIds = [...new Set(rows.slice(0, 128).flatMap((row) => row.supportingMemoryId ? [row.supportingMemoryId] : []))];
   const supported = (await Promise.all(supportIds.map(resolveMemory))).filter((memory): memory is Memory => memory !== null);

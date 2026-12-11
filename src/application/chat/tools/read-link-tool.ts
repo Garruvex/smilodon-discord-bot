@@ -1,12 +1,13 @@
-import { fetchLinkContent } from "../../../infrastructure/net/safe-url-fetch.js";
-import { fetchXPost, isXPostUrl } from "../../../infrastructure/net/x-post-fetch.js";
 import type { ChatTool, ChatToolContext, ChatToolResult } from "./chat-tool.js";
+import type { LinkReader } from "./ports.js";
 
 interface ReadLinkToolArgs {
   url: string;
 }
 
 export class ReadLinkTool implements ChatTool<ReadLinkToolArgs> {
+  public constructor(private readonly reader: LinkReader) {}
+
   public readonly outputKind = "context" as const;
   public readonly name = "read_link";
   public readonly description =
@@ -29,9 +30,7 @@ export class ReadLinkTool implements ChatTool<ReadLinkToolArgs> {
     } : {}) };
     try { if (options.allowUrl && !options.allowUrl(new URL(args.url))) return { content: "That link requires a separately authorized Discord source." }; }
     catch { return { content: "Invalid link." }; }
-    const result = isXPostUrl(args.url)
-      ? await fetchXPost(args.url, options)
-      : await fetchLinkContent(args.url, options);
+    const result = await this.reader.read(args.url, options);
     if (!result.ok) return { content: `Could not read that link: ${result.reason}` };
     return { content: JSON.stringify({ url: result.finalUrl, text: result.text }) };
   }

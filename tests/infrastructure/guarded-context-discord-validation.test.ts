@@ -51,7 +51,7 @@ async function fixture(retention: "durable" | "session" = "durable", snapshots =
   } as unknown as SocialChatEligibility;
   const { logger, records } = captureDiagnosticLogger();
   const backendRecord = vi.fn();
-  let backend: Parameters<typeof withSessionMessageOrigins>[0] = { record: backendRecord, find: vi.fn().mockResolvedValue(null) };
+  let backend: Parameters<typeof withSessionMessageOrigins>[0] = { record: backendRecord, find: vi.fn().mockResolvedValue(null), forgetCitingMessages: vi.fn().mockResolvedValue(0) };
   if (graph) {
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "discord-validation-"))); close.push(() => connection.close());
     const provenance = productionProvenance(connection.database, backend); backend = provenance.origins;

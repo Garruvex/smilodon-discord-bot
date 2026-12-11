@@ -1,9 +1,19 @@
 import "dotenv/config";
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { LlmCampaignNarrator, LlmCampaignPlanner } from "../application/campaign/dm/llm-dm.js";
+import { createDmExtras } from "../application/campaign/dm/dm-extras.js";
+import { chroniclerPromptVersion } from "../application/campaign/dm/llm-chronicler.js";
+import {
+  dialoguePromptVersion, flourishPromptVersion, hazardPromptVersion, LlmCampaignNarrator, LlmCampaignPlanner, narratorPromptVersion,
+  plannerPromptVersion, tradePromptVersion, utilityCastPromptVersion,
+} from "../application/campaign/dm/llm-dm.js";
+import { narrationAuditorPromptVersion } from "../application/campaign/dm/llm-narration-auditor.js";
+import { sceneNoteJudgePromptVersion } from "../application/campaign/dm/llm-scene-note-judge.js";
+import { parseAdventureDocument, type AdventureDocument } from "../application/campaign/adventures/adventure-document.js";
+import { adventureLimits } from "../application/campaign/adventures/adventure-validator.js";
 import { runHarness, type HarnessOptions } from "../application/campaign/harness/campaign-harness.js";
 import { adversarialHarnessPlayers, defaultHarnessPlayers } from "../application/campaign/harness/harness-personas.js";
 import { LlmHarnessPlayer, simulatedCast } from "../application/campaign/harness/llm-player.js";
@@ -27,7 +37,9 @@ import Database from "better-sqlite3";
 import { SqliteCampaignStore } from "../infrastructure/persistence/campaign/sqlite-campaign-store.js";
 import { InMemoryCampaignStore } from "../infrastructure/persistence/campaign/in-memory-campaign-store.js";
 
-// Plays the starter adventure headlessly and prints a report (plan §12).
+// Plays the starter adventure (or --adventure) headlessly and prints a report (plan §12).
+// With a model it runs the same DM helpers production does (chronicler, scene-note judge, narration
+// auditor). Image and delivery workers are left out on purpose: they post to Discord and have their own tests.
 //
 // Offline, deterministic (the default):
 //   npm run campaign:harness -- --language both --rounds 8 --seed 1
@@ -41,6 +53,8 @@ const usage =
   "  [--cast scripted|adversarial|simulated]  (simulated needs --dm openai-responses|openai-compatible|gemini)\n" +
   "  [--cache-key name]  (send a provider prompt-cache key)\n" +
   "  [--record calls.json] [--replay calls.json]  (save or replay every model call; a replay costs nothing)\n" +
+  "  [--adventure file.yaml]  (play one language edition of an adventure file instead of the starter adventure)\n" +
+  "  [--no-audit]  (leave the narration auditor out, as a server that turned it off would)\n" +
   "  [--db file.sqlite]  (store the game in a SQLite file; one file per language run, the language is added to the name)\n" +
   "  [--input-price USD/M] [--cached-price USD/M] [--output-price USD/M]\n";
 
@@ -51,6 +65,8 @@ const { values } = parseArgs({
     seed: { type: "string", default: "1" },
     out: { type: "string" },
     db: { type: "string" },
+    adventure: { type: "string" },
+    "no-audit": { type: "boolean", default: false },
     cast: { type: "string", default: "scripted" },
     record: { type: "string" },
     "cache-key": { type: "string" },
@@ -92,7 +108,7 @@ let replayClient: ReplayStructuredClient | null = null;
 
 function createClient(modelList: readonly string[]): StructuredModelClient {
   if (values.replay !== undefined) {
-    replayClient ??= new ReplayStructuredClient(JSON.parse(readFileSync(values.replay, "utf8")) as RecordedCall[]);
+    replayClient ??= new ReplayStructuredClient(readRecording(values.replay));
     return replayClient;
   }
   const client = createLiveClient(modelList);
@@ -143,10 +159,45 @@ function createDm(): HarnessOptions["dm"] {
   if (plannerClient === null) return () => ({ planner: new RuleBasedPlanner(), narrator: new TemplateNarrator() });
   const narratorModels = models(values["narrator-model"]);
   const narratorClient = narratorModels.length > 0 ? createClient(narratorModels) : plannerClient;
-  return (observe) => ({
+  return (observe, observeClient) => ({
     planner: new LlmCampaignPlanner({ client: plannerClient, onCall: observe, ...cacheOption }),
     narrator: new LlmCampaignNarrator({ client: narratorClient, onCall: observe, ...cacheOption }),
+    // Production runs these on its one campaign model; the planner's model stands in for it here.
+    extras: createDmExtras({ client: observeClient(plannerClient), narrationAudit: values["no-audit"] !== true, ...cacheOption }),
   });
+}
+
+// Every prompt a run can send, so a recording says which prompts it answers.
+const promptVersions = [plannerPromptVersion, narratorPromptVersion, flourishPromptVersion, tradePromptVersion, dialoguePromptVersion,
+  utilityCastPromptVersion, hazardPromptVersion, chroniclerPromptVersion, sceneNoteJudgePromptVersion, narrationAuditorPromptVersion];
+
+interface RecordingFile {
+  readonly meta: { readonly model: readonly string[]; readonly narratorModel: readonly string[]; readonly promptVersions: readonly string[];
+    readonly recordedAt: string; readonly gitSha: string | null };
+  readonly calls: readonly RecordedCall[];
+}
+
+// Reads a recording: the current { meta, calls } form, or the older bare array of calls.
+function readRecording(path: string): RecordedCall[] {
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as RecordedCall[] | RecordingFile;
+  if (Array.isArray(parsed)) {
+    process.stderr.write(`${path} has no metadata (an older recording); it may answer prompts that have since changed.\n`);
+    return parsed;
+  }
+  const missing = promptVersions.filter((version) => !parsed.meta.promptVersions.includes(version));
+  if (missing.length > 0) process.stderr.write(`${path} was recorded with other prompt versions; changed: ${missing.join(", ")}. Re-record if replay fails.\n`);
+  return [...parsed.calls];
+}
+
+function gitSha(): string | null {
+  try { return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(); } catch { return null; }
+}
+
+function loadAdventure(): Readonly<Record<CampaignLanguage, AdventureDocument>> {
+  if (values.adventure === undefined) return loadStarterAdventure();
+  if (statSync(values.adventure).size > adventureLimits.maxBytes) fail(`${values.adventure} is larger than ${adventureLimits.maxBytes} bytes, the upload limit.`);
+  const document = parseAdventureDocument(readFileSync(values.adventure, "utf8"));
+  return { [document.bible.language]: document } as Record<CampaignLanguage, AdventureDocument>;
 }
 
 function pricing(): TokenPricing | undefined {
@@ -160,12 +211,15 @@ function pricing(): TokenPricing | undefined {
 
 function store(language: string): InMemoryCampaignStore | SqliteCampaignStore {
   if (values.db === undefined) return new InMemoryCampaignStore();
-  return new SqliteCampaignStore(new Database(values.db.replace(/(.sqlite)?$/, `-${language}$1`)));
+  return new SqliteCampaignStore(new Database(values.db.replace(/(\.sqlite)?$/, `-${language}$1`)));
 }
 
 const glossaries = { en: enSrd51Glossary, "zh-TW": zhTwSrd51Glossary } as const;
 const content = buildSrd51({ capabilities: milestone0Capabilities, glossaries: [enSrd51Glossary, zhTwSrd51Glossary] });
-const adventure = loadStarterAdventure();
+const adventure: Partial<Record<CampaignLanguage, AdventureDocument>> = loadAdventure();
+// An adventure file holds one edition: only that language is played.
+const playedLanguages = languages.filter((language) => adventure[language] !== undefined);
+if (playedLanguages.length === 0) fail("The adventure has no edition in the requested --language.");
 const dm = createDm();
 
 function cast(): HarnessOptions["players"] {
@@ -177,9 +231,11 @@ const prices = pricing();
 const reports: string[] = [];
 let problems = 0;
 
-for (const language of languages) {
+for (const language of playedLanguages) {
+  const edition = adventure[language];
+  if (edition === undefined) continue;
   const run = await runHarness({
-    adventure: adventure[language],
+    adventure: edition,
     players: cast(),
     dm,
     random: new SeededRandomSource(seed),
@@ -201,7 +257,11 @@ else {
   process.stdout.write(`Wrote ${values.out}\n`);
 }
 if (values.record !== undefined) {
-  writeFileSync(values.record, JSON.stringify(recorders.flatMap((recorder) => recorder.calls)), "utf8");
+  const recording: RecordingFile = {
+    meta: { model: plannerModels, narratorModel: models(values["narrator-model"]), promptVersions, recordedAt: new Date().toISOString(), gitSha: gitSha() },
+    calls: recorders.flatMap((recorder) => recorder.calls),
+  };
+  writeFileSync(values.record, JSON.stringify(recording), "utf8");
   process.stdout.write(`Recorded ${recorders.flatMap((recorder) => recorder.calls).length} model calls to ${values.record}\n`);
 }
 if (problems > 0) process.exitCode = 1;

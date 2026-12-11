@@ -11,7 +11,7 @@ import { fixtureGraph } from "../helpers/fixture-graph.js";
 // reads the clock, so these tests move the clock rather than a store's own.
 function sessionGraph(fixture: ReturnType<typeof guardedFixture>): MessageOriginStore {
   const { writer } = fixtureGraph(fixture);
-  return { record: () => Promise.reject(new Error("a session-only reply is never stored")), find: () => Promise.resolve(null),
+  return { record: () => Promise.reject(new Error("a session-only reply is never stored")), find: () => Promise.resolve(null), forgetCitingMessages: (): Promise<number> => Promise.resolve(0),
     recordSessionGraph: async (input, inputs, expiresAt): Promise<void> => { await writer.recordReplyPart(input, inputs, expiresAt); } };
 }
 const sourceInput: readonly ProvenanceInput[] = [{ messageId: "source", origin: "human", direct: true, carriers: [] }];
@@ -26,7 +26,7 @@ async function setup(): Promise<{ fixture: ReturnType<typeof guardedFixture>; re
 describe("ephemeral confirmed message origins", () => {
   it("retains only bounded metadata in memory, with scope isolation and expiry", async () => {
     const { record } = await setup(); let now = 2000;
-    const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null) };
+    const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null), forgetCitingMessages: vi.fn().mockResolvedValue(0) };
     const cache = new SessionMessageOriginStore(backend, () => now);
     await cache.recordSession(record);
     const stored = await cache.find("guild", "channel", "reply");
@@ -39,7 +39,7 @@ describe("ephemeral confirmed message origins", () => {
     expect(await new SessionMessageOriginStore(backend, () => now).find("guild", "channel", "reply")).toBeNull();
   });
   it("evicts the oldest entries at the count cap and participates in forgetting", async () => {
-    const { record } = await setup(); const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null), invalidateContextSubject: vi.fn() };
+    const { record } = await setup(); const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null), forgetCitingMessages: vi.fn().mockResolvedValue(0), invalidateContextSubject: vi.fn() };
     const cache = new SessionMessageOriginStore(backend, () => 2000);
     for (let index = 0; index <= sessionOriginLimits.entries; index++) await cache.recordSession({ ...record, messageId: `reply-${index}` });
     expect(await cache.find("guild", "channel", "reply-0")).toBeNull();
@@ -50,7 +50,7 @@ describe("ephemeral confirmed message origins", () => {
   });
   it("hands a session reply's graph inputs to the backend with the session's expiry, and only those", async () => {
     const { record } = await setup();
-    const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null), recordSessionGraph: vi.fn().mockResolvedValue(undefined) };
+    const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null), forgetCitingMessages: vi.fn().mockResolvedValue(0), recordSessionGraph: vi.fn().mockResolvedValue(undefined) };
     const inputs = [{ messageId: "source", origin: "human" as const, direct: true, carriers: [] }];
     await new SessionMessageOriginStore(backend, () => 2_500).recordSession(record, inputs);
     expect(backend.recordSessionGraph).toHaveBeenCalledExactlyOnceWith(record, inputs, record.createdAt + sessionOriginLimits.ttlMs);
@@ -60,7 +60,7 @@ describe("ephemeral confirmed message origins", () => {
     expect(backend.record).not.toHaveBeenCalled();
   });
   it("does not accept unproven or mismatched source bindings", async () => {
-    const { record } = await setup(); const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null) };
+    const { record } = await setup(); const backend = { record: vi.fn(), find: vi.fn().mockResolvedValue(null), forgetCitingMessages: vi.fn().mockResolvedValue(0) };
     const cache = new SessionMessageOriginStore(backend, () => 2000);
     await expect(cache.recordSession({ ...record, sourceMessageId: "unrelated" })).rejects.toThrow();
     await expect(cache.recordSession({ ...record, contextProvenance: null })).rejects.toThrow();

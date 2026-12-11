@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { GuardedBackgroundContext } from "../../src/application/context/guarded-background-context.js";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { DeletedMessageMemory } from "../../src/application/memory/deleted-message-memory.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import type { MemoryIngestInput } from "../../src/application/memory/memory.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const close: (() => void)[] = [];
 afterEach(() => { for (const cleanup of close.splice(0)) cleanup(); });
@@ -22,7 +23,7 @@ const base = (now: number, statement: string, slot: string): MemoryIngestInput =
 async function setup(): Promise<{ engine: DefaultMemoryEngine; repository: SqliteMemoryRepository }> {
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "deleted-source-"))); close.push(() => connection.close());
   const repository = new SqliteMemoryRepository(connection.database);
-  const engine = new DefaultMemoryEngine(repository, null, null, undefined, null, null, null, () => true);
+  const engine = unguardedMemoryEngine(repository, null, null, undefined, null, null, null, () => true);
   // Learned in conversation, citing the message "chat-source".
   const fixture = guardedFixture(guardedEvent("chat-source", 2000, "I like green apples"));
   const lease = await GuardedConversationContext.open(fixture.port, { count: 0, budget: 12000, burstIds: [] });

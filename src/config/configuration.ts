@@ -97,6 +97,9 @@ export interface MemoryConfiguration {
   // Zero disables collection entirely.
   relevanceEvalSampleRate?: number;
   relevanceEvalIncludePrivate?: boolean;
+  // Retention for the sample file: older samples, then the oldest past the size limit, are dropped.
+  relevanceEvalMaxAgeDays?: number;
+  relevanceEvalMaxBytes?: number;
 }
 
 export interface ApplicationConfiguration {

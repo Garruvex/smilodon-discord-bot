@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import type { BooruClient, BooruSite } from "../../application/chat/tools/ports.js";
+
 export const booruPostSchema = z.object({
   id: z.number(),
   score: z.object({ up: z.number() }),
@@ -9,12 +11,14 @@ export const booruPostSchema = z.object({
   tags: z.object({
     artist: z.array(z.string().max(200)).max(100).default([]),
     species: z.array(z.string().max(200)).max(100).default([]),
+    // Read so the caller can refuse a post carrying an excluded tag the search filter missed.
+    general: z.array(z.string().max(200)).max(2000).default([]),
+    character: z.array(z.string().max(200)).max(500).default([]),
   }),
 });
 const booruResponseSchema = z.object({ posts: z.array(booruPostSchema) });
 
 export type BooruPost = z.infer<typeof booruPostSchema>;
-export type BooruSite = "e621" | "e926";
 
 export async function fetchBooruPost(site: BooruSite, tags: string, signal?: AbortSignal): Promise<BooruPost | null> {
   const response = await fetch(`https://${site}.net/posts.json?tags=${encodeURIComponent(tags)}&limit=1`, {
@@ -37,3 +41,5 @@ export async function fetchBooruPost(site: BooruSite, tags: string, signal?: Abo
   const post = data.posts[0];
   return post && post.file.url && (site !== "e926" || post.rating === "s") ? post : null;
 }
+
+export const booruClient: BooruClient = { fetchPost: fetchBooruPost };

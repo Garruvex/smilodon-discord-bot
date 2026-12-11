@@ -167,6 +167,7 @@ const guildChatSchema = z.preprocess((value) => {
   // Unlisted channels default to "shared" — today's behavior, unchanged.
   channelMemoryModes: z.record(snowflake, z.enum(["shared", "isolated", "session_only", "disabled"])).default({}),
   sharedMemoryEnabled: z.boolean().default(false),
+  // Retired: deleted messages are always forgotten. Still parsed so older profiles load; ignored.
   honourDeletedSources: z.boolean().default(true),
   contextOptOutUserIds: snowflakeList,
   contextOptOutRoleIds: snowflakeList,

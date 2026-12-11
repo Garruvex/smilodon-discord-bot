@@ -8,7 +8,7 @@ import { fixtureGraph } from "../helpers/fixture-graph.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import { RelevantExampleExchangeSelector } from "../../src/application/chat/example-exchange-selector.js";
 import { RelevantPersonaLoreSelector } from "../../src/application/chat/persona-lore-selector.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
 import { memoryClaimPayload } from "../../src/application/memory/memory-claim-provenance.js";
@@ -18,6 +18,7 @@ import { ChatToolRegistry } from "../../src/application/chat/tools/chat-tool-reg
 import type { RepositoryIngestInput, MemoryRecallInput } from "../../src/application/memory/memory.js";
 import type { ChatToolContext } from "../../src/application/chat/tools/chat-tool.js";
 import type { EmbeddingsClient } from "../../src/application/chat/embeddings-client.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
@@ -35,7 +36,7 @@ async function fixture(): Promise<{ context: GuardedConversationContext; engine:
     assertedByUserId: "alice", sourceMessageId: "old", sourceChannelId: "channel" };
   await repository.ingest({ ...record, contextProvenance: context.provenance(memoryClaimPayload(record), "memory_claim") });
   const embed = vi.fn<EmbeddingsClient["embed"]>((_text: string) => Promise.resolve([1, 0]));
-  return { context, engine: new DefaultMemoryEngine(repository, { modelId: "fixture", embed }), embed };
+  return { context, engine: unguardedMemoryEngine(repository, { modelId: "fixture", embed }), embed };
 }
 function recall(context: GuardedConversationContext): MemoryRecallInput {
   return { guildId: "guild", channelId: "channel", userId: "alice", context, now: 4000, subjectIds: ["alice"],

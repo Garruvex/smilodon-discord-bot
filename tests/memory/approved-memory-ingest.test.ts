@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { approveMemoryIngest, approveRelationIngest } from "../../src/application/context/approved-memory-ingest.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { GuardedConversationContext } from "../../src/application/chat/guarded-conversation-context.js";
 import { SocialOutputSuppressed } from "../../src/application/chat/message-origin-store.js";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
@@ -11,6 +11,7 @@ import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sql
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
 import type { MemoryIngestInput } from "../../src/application/memory/memory.js";
 import type { EmbeddingsClient } from "../../src/application/chat/embeddings-client.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
@@ -21,7 +22,7 @@ async function fixture(): Promise<{ input: MemoryIngestInput; engine: DefaultMem
   const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "approved-ingest-"))); cleanups.push(() => connection.close());
   const repository = new SqliteMemoryRepository(connection.database);
   const embed = vi.fn<EmbeddingsClient["embed"]>(() => Promise.resolve([1, 0]));
-  const engine = new DefaultMemoryEngine(repository, { modelId: "fixture", embed });
+  const engine = unguardedMemoryEngine(repository, { modelId: "fixture", embed });
   const input: MemoryIngestInput = { guildId: "guild", channelId: "channel", channelMode: "shared", assertedByUserId: "alice",
     sourceMessageId: "current", sourceTimestampMs: 1000, source: "live", now: 2000, context,
     proposals: [{ action: "upsert", audience: "private", ownerUserId: "alice", subjectType: "member", subjectId: "alice", kind: "preference",

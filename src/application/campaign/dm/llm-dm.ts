@@ -33,7 +33,8 @@ export const dialoguePromptVersion = "dialogue-4";
 export const utilityCastPromptVersion = "utility-cast-2";
 export const hazardPromptVersion = "hazard-2";
 
-export type ModelCallKind = "planner" | "narrator" | "flourish" | "trade" | "dialogue" | "utilityCast" | "hazard";
+// The last three are the DM extras (dm-extras.ts); only the harness reports them by kind.
+export type ModelCallKind = "planner" | "narrator" | "flourish" | "trade" | "dialogue" | "utilityCast" | "hazard" | "chronicler" | "noteJudge" | "auditor";
 
 export interface ModelCallObserver {
   (call: { readonly call: ModelCallKind; readonly model: string; readonly promptVersion: string; readonly usage: ModelUsage | null }): void;

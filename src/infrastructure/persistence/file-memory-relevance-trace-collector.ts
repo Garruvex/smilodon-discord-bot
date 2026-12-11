@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
 import { z } from "zod";
@@ -46,6 +46,15 @@ const decisionSchema = z.discriminatedUnion("type", [
 
 type Decision = z.infer<typeof decisionSchema>;
 
+// How long samples are kept and how large the file may grow. Samples hold message text and memory
+// statements, so the file is a copy of conversation content and must not grow without bound.
+export interface TraceRetention {
+  readonly maxAgeDays: number;
+  readonly maxBytes: number;
+}
+export const defaultTraceRetention: TraceRetention = { maxAgeDays: 30, maxBytes: 50 * 1024 * 1024 };
+const agePruneIntervalMs = 60 * 60 * 1000;
+
 export class FileMemoryRelevanceTraceCollector implements MemoryRelevanceTraceCollector {
   private readonly file: string;
   private operationTail: Promise<void> = Promise.resolve();
@@ -54,8 +63,66 @@ export class FileMemoryRelevanceTraceCollector implements MemoryRelevanceTraceCo
     runtimeDataDirectory: string,
     private readonly sampleRate: number,
     public readonly includePrivate = false,
+    private readonly retention: TraceRetention = defaultTraceRetention,
+    private readonly now: () => number = () => Date.now(),
   ) {
     this.file = resolve(runtimeDataDirectory, "memory-relevance", "traces.jsonl");
+  }
+
+  private lastAgePrune = Number.NEGATIVE_INFINITY;
+
+  // Drops samples older than the age limit, then the oldest samples until the file is under its size
+  // limit, each with its decisions. Runs at startup and after appends; returns how many were dropped.
+  public prune(): Promise<number> {
+    return this.enqueue(() => this.pruneNow());
+  }
+
+  private async pruneNow(): Promise<number> {
+    this.lastAgePrune = this.now();
+    const cutoff = this.now() - this.retention.maxAgeDays * 24 * 60 * 60 * 1000;
+    return this.rewrite((parsed) => {
+      const traces = parsed.flatMap(({ line, value }) => {
+        const trace = traceSchema.safeParse(value);
+        return trace.success ? [{ id: trace.data.id, recordedAt: trace.data.recordedAt, bytes: Buffer.byteLength(line) + 1 }] : [];
+      });
+      const removed = new Set(traces.filter((trace) => trace.recordedAt < cutoff).map((trace) => trace.id));
+      let size = parsed.reduce((total, { line }) => total + Buffer.byteLength(line) + 1, 0);
+      if (size > this.retention.maxBytes) {
+        // Leave headroom so a full file is not rewritten on every append.
+        const target = this.retention.maxBytes * 0.8;
+        for (const trace of traces) {
+          if (size <= target) break;
+          if (removed.has(trace.id)) continue;
+          removed.add(trace.id); size -= trace.bytes;
+        }
+      }
+      return removed;
+    });
+  }
+
+  // Rewrites the file without the samples `choose` names, their decisions, and unparseable lines.
+  // Callers run on the operation queue; the file is replaced atomically.
+  private async rewrite(choose: (parsed: readonly { line: string; value: unknown }[]) => ReadonlySet<string>): Promise<number> {
+    let content: string;
+    try { content = await readFile(this.file, "utf8"); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+      throw error;
+    }
+    const parsed = content.split("\n").filter((line) => line.trim()).map((line) => {
+      try { return { line, value: JSON.parse(line) as unknown }; } catch { return { line, value: null }; }
+    });
+    const removed = choose(parsed);
+    if (!removed.size) return 0;
+    // Unparseable lines (an interrupted append) are dropped as well: they cannot be attributed.
+    const kept = parsed.filter(({ value }) => {
+      if (value === null) return false;
+      const trace = traceSchema.safeParse(value); if (trace.success) return !removed.has(trace.data.id);
+      const decision = decisionSchema.safeParse(value); return !decision.success || !removed.has(decision.data.traceId);
+    }).map(({ line }) => line);
+    const temporary = `${this.file}.${randomUUID()}.tmp`;
+    await writeFile(temporary, kept.length ? `${kept.join("\n")}\n` : "", "utf8");
+    await rename(temporary, this.file);
+    return removed.size;
   }
 
   private revocations: TraceRevocations | null = null;
@@ -65,9 +132,11 @@ export class FileMemoryRelevanceTraceCollector implements MemoryRelevanceTraceCo
     // Without complete lineage a later delete could not find this sample, so it is not kept.
     if (!input.sources || Math.random() >= this.sampleRate || input.candidates.length < 2) return Promise.resolve();
     return this.enqueue(async () => {
-      const event = { type: "trace" as const, id: randomUUID(), recordedAt: Date.now(), ...input };
+      const event = { type: "trace" as const, id: randomUUID(), recordedAt: this.now(), ...input };
       if (!(await this.visible([event])).length) return;
       await this.append(event);
+      const size = await stat(this.file).then((info) => info.size, () => 0);
+      if (size > this.retention.maxBytes || this.now() - this.lastAgePrune >= agePruneIntervalMs) await this.pruneNow();
     });
   }
 
@@ -83,32 +152,14 @@ export class FileMemoryRelevanceTraceCollector implements MemoryRelevanceTraceCo
   // queue as appends, and replaces the file atomically, so no new sample is lost and none restored.
   public forgetCitingMessages(guildId: string, channelId: string, messageIds: readonly string[]): Promise<number> {
     const ids = new Set(messageIds);
-    return this.enqueue(async () => {
-      let content: string;
-      try { content = await readFile(this.file, "utf8"); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
-        throw error;
-      }
-      const parsed = content.split("\n").filter((line) => line.trim()).map((line) => {
-        try { return { line, value: JSON.parse(line) as unknown }; } catch { return { line, value: null }; }
-      });
+    return this.enqueue(() => this.rewrite((parsed) => {
       const removed = new Set<string>();
       for (const { value } of parsed) {
         const trace = traceSchema.safeParse(value); if (!trace.success || trace.data.guildId !== guildId) continue;
         if (!trace.data.sources || trace.data.sources.some((source) => source.channelId === channelId && ids.has(source.messageId))) removed.add(trace.data.id);
       }
-      if (!removed.size) return 0;
-      // Unparseable lines (an interrupted append) are dropped as well: they cannot be attributed.
-      const kept = parsed.filter(({ value }) => {
-        if (value === null) return false;
-        const trace = traceSchema.safeParse(value); if (trace.success) return !removed.has(trace.data.id);
-        const decision = decisionSchema.safeParse(value); return !decision.success || !removed.has(decision.data.traceId);
-      }).map(({ line }) => line);
-      const temporary = `${this.file}.${randomUUID()}.tmp`;
-      await writeFile(temporary, kept.length ? `${kept.join("\n")}\n` : "", "utf8");
-      await rename(temporary, this.file);
-      return removed.size;
-    });
+      return removed;
+    }));
   }
 
   // Samples that no committed revocation reaches. Fails closed: if the check errors, nothing is visible.

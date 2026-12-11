@@ -4,15 +4,16 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createSqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
+import type { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import type { ChannelMemoryMode } from "../../src/application/memory/memory-channel-policy.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 describe("public preference lifecycle", () => {
   it("keeps personal facts private until explicitly activated, including model-claimed guild facts", async () => {
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "sharing-activation-")));
     try {
       let enabled = false;
-      const engine = new DefaultMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => enabled);
+      const engine = unguardedMemoryEngine(new SqliteMemoryRepository(connection.database), null, null, undefined, null, null, null, () => enabled);
       const base = { guildId: "g", channelId: "staff", channelMode: "shared" as const, assertedByUserId: "bob", sourceMessageId: "m", source: "live" as const, now: 100 };
       const proposal = { action: "upsert" as const, audience: "guild" as const, kind: "preference" as const, ownerUserId: null,
         subjectType: "member" as const, subjectId: "bob", topic: "preference", slot: "food", statement: "likes apples", channelScoped: false };
@@ -27,7 +28,7 @@ describe("public preference lifecycle", () => {
     const connection = createSqliteDatabaseConnection(mkdtempSync(join(tmpdir(), "shared-lifecycle-")));
     try {
       const repo = new SqliteMemoryRepository(connection.database);
-      const engine = new DefaultMemoryEngine(repo, null, null, undefined, null, null, null, () => true);
+      const engine = unguardedMemoryEngine(repo, null, null, undefined, null, null, null, () => true);
       const base = { guildId: "guild", channelId: "source", channelMode: mode, assertedByUserId: "bob", source: "live" as const };
       const proposal = { action: "upsert" as const, audience: "private" as const, kind: "preference" as const, ownerUserId: "bob",
         subjectType: "member" as const, subjectId: "bob", topic: "preference", slot: "food.fruit", statement: "likes apples", channelScoped: false,

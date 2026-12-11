@@ -26,9 +26,9 @@ import { ChatScheduler, balancedChatLimits } from "../../src/application/chat/ch
 import type { Logger } from "pino";
 import type { ChatProvider, ChatRequest, ChatResponse } from "../../src/application/chat/chat-provider.js";
 import type { Memory, RepositoryIngestInput } from "../../src/application/memory/memory.js";
-import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { createSqliteDatabaseConnection, type SqliteDatabaseConnection } from "../../src/infrastructure/database/sqlite-database.js";
 import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sqlite-memory-repository.js";
+import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 const channelId = "500000000000000001";
 const connections: SqliteDatabaseConnection[] = [];
@@ -78,7 +78,7 @@ describe("character module integration", () => {
     const reply = vi.spyOn(provider, "reply");
     const execute = vi.fn(() => Promise.resolve({ content: "must not run" }));
     const tools = new ChatToolRegistry([{ name: "action", description: "An action", parameters: {}, execute }]);
-    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), new DefaultMemoryEngine(repository), undefined, undefined, undefined, null, null, tools, null, null, null, null, null, runtime, () => 4000);
+    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), unguardedMemoryEngine(repository), undefined, undefined, undefined, null, null, tools, null, null, null, null, null, runtime, () => 4000);
     const human = { messageId: "human", timestampMs: 1000, authorId: actorUserId, authorDisplayName: "Alice", content: "Which option is cheaper?", imageCount: 0 };
     const bot = { messageId: "confirmed", timestampMs: 2000, authorId: "bot", authorDisplayName: "Bot", content: "It depends on duration", imageCount: 0, replyToMessageId: "human", replyToAuthorId: actorUserId };
     const current = { ...human, messageId: "current", timestampMs: 3000, content: "And for a week?" };
@@ -137,7 +137,7 @@ describe("character module integration", () => {
     const generate = vi.spyOn(provider, "generateCharacterData").mockResolvedValue({ actions: [], facts: [{ slot: "taste", statement: "likes cats", quote: "I like cats", consistent: true }] });
     vi.spyOn(provider, "reply").mockResolvedValue(response("I like cats"));
     provider.extractPersonalMemories = vi.fn(() => Promise.resolve([])); const personal = vi.spyOn(provider, "extractPersonalMemories");
-    const conversation = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), new DefaultMemoryEngine(repository),
+    const conversation = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), unguardedMemoryEngine(repository),
       undefined, undefined, undefined, null, null, null, null, provider, null, null, null, runtime, () => 3000);
     try {
       await conversation.run({ ...request(), loreChunks: [], examplePool: [], sourceMessageId: "human", channelHistoryEnabled: true,
@@ -160,7 +160,7 @@ describe("character module integration", () => {
   });
   it("admits probe batches once, counts every answer and honors evaluation cooldowns", async () => {
     let now = 3000; const { runtime, provider, repository, connection } = setup(() => now); const reply = vi.spyOn(provider, "reply");
-    const conversation = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), new DefaultMemoryEngine(repository),
+    const conversation = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), unguardedMemoryEngine(repository),
       undefined, undefined, undefined, null, null, null, null, provider, null, null, null, runtime, () => now);
     runtime.bindEvaluationAdmission({ run: (guild, channel, operation, cost) => conversation.runCharacterEvaluation(guild, channel,
       { ...balancedChatLimits, optionalTurnsPerWindow: 9 }, operation, cost) });
@@ -304,7 +304,7 @@ describe("character module integration", () => {
     expect(await memory.write(profiles.current(), channelId, "relationships", record({ kind: "impression", slot: "bot-note", now: 2000 }), [bot])).toBeNull();
   });
   it("invalidates impressions when their source changes, is forgotten, or is isolated later", async () => {
-    const { repository, profiles } = setup(); const memory = new CharacterMemory(repository); const engine = new DefaultMemoryEngine(repository);
+    const { repository, profiles } = setup(); const memory = new CharacterMemory(repository); const engine = unguardedMemoryEngine(repository);
     const source = await repository.ingest(record());
     const note = await memory.write(profiles.current(), channelId, "relationships", record({ kind: "impression", topic: "character", slot: "relationship", now: 2000 }), [source]);
     expect(note).not.toBeNull(); const query = { guildId, channelId, userId: actorUserId, now: 3000 };
@@ -421,7 +421,7 @@ describe("decision windows and continuation timing", () => {
       expect(buildChatContext(modelRequest)).toContain(`replyingTo="Rider" (${actorUserId}, msg=rider-question); replyTargetSameAsCurrentUser=no`);
       return Promise.resolve(response("我不跑山啦，剛剛只是回 Rider 的改車問題"));
     });
-    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), new DefaultMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => now);
+    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), unguardedMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => now);
     const deliver = vi.fn((reply: ChatResponse) => Promise.resolve(reply.text));
     try {
       await service.run({ ...request(), currentUser: { id: "new-speaker", displayName: "Bystander", roleNames: [] }, message: "你也要當跑山猴嗎",
@@ -442,7 +442,7 @@ describe("decision windows and continuation timing", () => {
     vi.mocked(provider.generateCharacterData!).mockResolvedValue({ addressing, motivation: 1, confidence: 1, recipientConfidence: 1, targetConfidence: 1,
       recipientEvidence: ["current"], target: "current", boundary: "earlier", opening: "clear", reaction: null, thoughts: [],
       contribution: { text: "我才不要，山路猴你自己當就好", adds: "A relevant joke", label: "relevant-joke", motivation: 1, sourceMessageId: "current", recipientId: "bystander" } });
-    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), new DefaultMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => now);
+    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), unguardedMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => now);
     const deliver = vi.fn(() => Promise.resolve("must not send"));
     try {
       const result = await service.run({ ...request(), message: current.content, currentUser: { id: "bystander", displayName: "Bystander", roleNames: [] },
@@ -460,7 +460,7 @@ describe("decision windows and continuation timing", () => {
     let finish!: (reply: ChatResponse) => void;
     const pending = new Promise<ChatResponse>((resolve) => { finish = resolve; });
     const generation = vi.spyOn(provider, "reply").mockReturnValue(pending);
-    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), new DefaultMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => now);
+    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), unguardedMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => now);
     const deliver = vi.fn(() => Promise.resolve("sent"));
     try {
       service.observe(guildId, channelId, human); service.observe(guildId, channelId, bot);
@@ -489,7 +489,7 @@ describe("decision windows and continuation timing", () => {
     await profiles.update(guildId, { chatParticipation: { spontaneousEnabled: true, spontaneousChannelIds: [channelId] } });
     vi.mocked(provider.generateCharacterData!).mockResolvedValue({ addressing: "others", motivation: 0.9, confidence: 0.9, recipientConfidence: 0.9, targetConfidence: 0.9, recipientEvidence: ["current"], target: "current", boundary: "earlier", opening: "clear", contribution: { text: "A specific relevant joke", adds: "A joke on the current topic", label: "relevant-joke", motivation: 0.9, sourceMessageId: "current", recipientId: "group" }, thoughts: [], reaction: null });
     vi.spyOn(provider, "reply").mockResolvedValue(response("okay"));
-    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), new DefaultMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => 4000);
+    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), unguardedMemoryEngine(repository), undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => 4000);
     const current = { messageId: "current", timestampMs: 4000, authorId: actorUserId, authorDisplayName: "Alice", content: "A group joke about the current game", imageCount: 0 };
     const deliver = vi.fn(() => Promise.resolve("must not send"));
     try {
@@ -502,7 +502,7 @@ describe("decision windows and continuation timing", () => {
     await profiles.update(guildId, { chatParticipation: { spontaneousEnabled: true, spontaneousChannelIds: [channelId] } });
     vi.mocked(provider.generateCharacterData!).mockResolvedValue(contextualProposal({ relationship: "group", intent: "social", action: "react",
       referent: "self_contained", linkKey: null, recipientEvidence: ["current"], contribution: null, reaction: "🎉" }));
-    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), new DefaultMemoryEngine(repository),
+    const service = new ChatConversationService(provider, new SqliteChatStateStore(connection.database), unguardedMemoryEngine(repository),
       undefined, undefined, undefined, null, null, null, null, null, null, null, null, runtime, () => 4000);
     const current = { messageId: "current", timestampMs: 4000, authorId: actorUserId, authorDisplayName: "Alice",
       content: "I got the job!", imageCount: 0 };

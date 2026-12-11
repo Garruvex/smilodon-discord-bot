@@ -13,6 +13,8 @@ import { BooruSearchTool } from "../../src/application/chat/tools/booru-search-t
 import type { ChatTool, ChatToolContext } from "../../src/application/chat/tools/chat-tool.js";
 import type { MemoryEngine, MemoryRecallInput, MemoryContext } from "../../src/application/memory/memory.js";
 import { guardedEvent, guardedFixture } from "../helpers/guarded-context-fixture.js";
+import { booruClient } from "../../src/infrastructure/booru/booru-client.js";
+import { webLinkReader } from "../../src/infrastructure/net/link-reader.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -47,7 +49,7 @@ describe("guarded tool source boundary", () => {
     expect(resolve).not.toHaveBeenCalled(); expect(getBirthday).not.toHaveBeenCalled(); expect(setBirthday).not.toHaveBeenCalled();
   });
   it.each([false, true])("bounds public image-search egress and discards changed-source results: %s", async (changed) => {
-    const tool = new BooruSearchTool(); const { enabled, fixture, context, lease } = await setup([tool]);
+    const tool = new BooruSearchTool(booruClient); const { enabled, fixture, context, lease } = await setup([tool]);
     const fetch = vi.fn((_url: string, options: RequestInit) => {
       expect(options.redirect).toBe("error"); expect(options.signal).toBeInstanceOf(AbortSignal);
       if (changed) fixture.denied.add("current");
@@ -81,7 +83,7 @@ describe("guarded tool source boundary", () => {
   });
 
   it("does not fetch invented links, and retains public fetched-result lineage", async () => {
-    const tool = new ReadLinkTool(); const { enabled, context, lease } = await setup([tool]);
+    const tool = new ReadLinkTool(webLinkReader); const { enabled, context, lease } = await setup([tool]);
     const execute = vi.spyOn(tool, "execute").mockResolvedValue({ content: "PUBLIC_RESULT" });
     expect((await enabled[0]!.execute({ url: "https://other.example/private" }, context)).content).toContain("supplied authorized");
     expect(execute).not.toHaveBeenCalled();

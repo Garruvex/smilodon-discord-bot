@@ -7,7 +7,7 @@ import { rollTimerId, roundTimerId } from "./ids.js";
 import type { Rejection } from "./rejection.js";
 import { scheduleReminder } from "./reminders.js";
 import { takeQueuedRest } from "./rest.js";
-import { firedEffects } from "./round-plan.js";
+import { firedEffects } from "./round-effects.js";
 import { deferredMove, proposeMove, settleDueMove, surplusMove } from "./scene-move.js";
 
 export const maxActionLength = 500;
