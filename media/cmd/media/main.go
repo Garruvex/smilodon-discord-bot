@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Garruvex/smilodon-discord-bot/media/internal/api"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/cache"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/config"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/ranged"
@@ -140,6 +141,11 @@ const (
 
 // sharedCache adapts cache.Cache to the server's interface.
 type sharedCache struct{ *cache.Cache }
+
+func (c sharedCache) Stats() api.CacheStats {
+	s := c.Cache.Stats()
+	return api.CacheStats{Files: s.Files, Bytes: int(s.Bytes), Hits: int(s.Hits), Misses: int(s.Misses), Saved: int(s.Saved)}
+}
 
 func (c sharedCache) Saver(ref string) server.Saver {
 	if w := c.NewWriter(ref); w != nil {

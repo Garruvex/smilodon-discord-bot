@@ -35,11 +35,28 @@ const (
 	Unavailable         RefusalCode = "unavailable"
 )
 
+// CacheStats The shared song cache since the service started (files and bytes are current).
+type CacheStats struct {
+	Bytes int `json:"bytes"`
+	Files int `json:"files"`
+
+	// Hits Streams played from a cached file.
+	Hits int `json:"hits"`
+
+	// Misses Streams with no cached file.
+	Misses int `json:"misses"`
+
+	// Saved Songs added, by prefetch or while playing.
+	Saved int `json:"saved"`
+}
+
 // FilterPreset defines model for FilterPreset.
 type FilterPreset string
 
 // Health defines model for Health.
 type Health struct {
+	// Cache The shared song cache since the service started (files and bytes are current).
+	Cache   *CacheStats  `json:"cache,omitempty"`
 	Status  HealthStatus `json:"status"`
 	Streams int          `json:"streams"`
 }

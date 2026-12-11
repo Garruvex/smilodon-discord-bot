@@ -59,6 +59,8 @@ type Cache struct {
 	mu      sync.Mutex
 	entries map[string]*entry // by Key(ref)
 	total   int64
+	// Since startup.
+	hits, misses, saved int64
 
 	jobs  chan string
 	group singleflight.Group
@@ -161,6 +163,9 @@ func (c *Cache) Lookup(ref string) (string, bool) {
 	e, ok := c.entries[key]
 	if ok {
 		e.lastUsed = c.now()
+		c.hits++
+	} else {
+		c.misses++
 	}
 	c.mu.Unlock()
 	if !ok {
@@ -222,7 +227,7 @@ func (c *Cache) fetch(ctx context.Context, ref string) {
 			}
 			return nil, nil
 		}
-		if err := c.commit(key, partial); err != nil {
+		if err := c.commit(ref, partial, "prefetch"); err != nil {
 			c.log.Warn("prefetch failed", "ref", ref, "error", err)
 		}
 		return nil, nil
@@ -230,7 +235,8 @@ func (c *Cache) fetch(ctx context.Context, ref string) {
 }
 
 // commit gives a finished partial file its final name and accounts for it.
-func (c *Cache) commit(key, partial string) error {
+func (c *Cache) commit(ref, partial, how string) error {
+	key := Key(ref)
 	info, err := os.Stat(partial)
 	if err == nil && (info.Size() == 0 || (c.cfg.MaxFileBytes > 0 && info.Size() > c.cfg.MaxFileBytes)) {
 		err = ErrNotCacheable
@@ -249,7 +255,9 @@ func (c *Cache) commit(key, partial string) error {
 	}
 	c.entries[key] = &entry{size: info.Size(), lastUsed: c.now()}
 	c.total += info.Size()
+	c.saved++
 	c.evictLocked()
+	c.log.Info("song cached", "ref", ref, "how", how, "bytes", info.Size(), "files", len(c.entries), "cacheBytes", c.total)
 	return nil
 }
 
@@ -280,7 +288,7 @@ func (c *Cache) evictLocked() {
 // Abort drops it; one of them must be called.
 type Writer struct {
 	c       *Cache
-	key     string
+	ref     string
 	file    *os.File
 	written int64
 	failed  bool
@@ -298,7 +306,7 @@ func (c *Cache) NewWriter(ref string) *Writer {
 		c.log.Warn("can't save a streaming song", "error", err)
 		return nil
 	}
-	return &Writer{c: c, key: key, file: file}
+	return &Writer{c: c, ref: ref, file: file}
 }
 
 func (w *Writer) Write(p []byte) (int, error) {
@@ -324,7 +332,7 @@ func (w *Writer) Commit() {
 		_ = os.Remove(w.file.Name())
 		return
 	}
-	if err := w.c.commit(w.key, w.file.Name()); err != nil && !errors.Is(err, ErrNotCacheable) {
+	if err := w.c.commit(w.ref, w.file.Name(), "played"); err != nil && !errors.Is(err, ErrNotCacheable) {
 		w.c.log.Warn("can't save a streamed song", "error", err)
 	}
 }
@@ -333,6 +341,20 @@ func (w *Writer) Commit() {
 func (w *Writer) Abort() {
 	_ = w.file.Close()
 	_ = os.Remove(w.file.Name())
+}
+
+// Stats are the cache's figures: files and bytes now, the rest since
+// startup.
+type Stats struct {
+	Files                      int
+	Bytes, Hits, Misses, Saved int64
+}
+
+// Stats reports the cache's figures for /healthz.
+func (c *Cache) Stats() Stats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return Stats{Files: len(c.entries), Bytes: c.total, Hits: c.hits, Misses: c.misses, Saved: c.saved}
 }
 
 // Size reports the bytes held, for metrics and tests.

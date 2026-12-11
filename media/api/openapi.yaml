@@ -97,6 +97,17 @@ components:
       properties:
         status: { type: string, enum: [ok] }
         streams: { type: integer, minimum: 0 }
+        cache: { $ref: "#/components/schemas/CacheStats" }
+    CacheStats:
+      type: object
+      description: The shared song cache since the service started (files and bytes are current).
+      required: [files, bytes, hits, misses, saved]
+      properties:
+        files: { type: integer, minimum: 0 }
+        bytes: { type: integer, minimum: 0 }
+        hits: { type: integer, minimum: 0, description: "Streams played from a cached file." }
+        misses: { type: integer, minimum: 0, description: "Streams with no cached file." }
+        saved: { type: integer, minimum: 0, description: "Songs added, by prefetch or while playing." }
     TrackRef:
       type: object
       required: [ref, title, author, durationMs, isLive, artworkUrl, pageUrl, source]

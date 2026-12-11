@@ -28,6 +28,9 @@ type Resolver interface {
 	Resolve(ctx context.Context, query string) (api.ResolveResponse, error)
 	Search(ctx context.Context, text string, limit int) ([]api.TrackRef, error)
 	Media(ctx context.Context, ref string, fresh bool) (ytdlp.Media, error)
+	// PlayableRef is the copy behind ref: ref itself, or for a playlist
+	// song ("spotify:<id>") the one it is matched to.
+	PlayableRef(ctx context.Context, ref string) (string, error)
 }
 
 // Cache is what the handlers need from the shared audio cache.
@@ -37,6 +40,7 @@ type Cache interface {
 	// Saver starts saving ref's audio as it streams, or returns nil when
 	// there is nothing to save (already cached).
 	Saver(ref string) Saver
+	Stats() api.CacheStats
 }
 
 // Saver keeps a song read while streaming: Commit once the whole song was
@@ -90,7 +94,8 @@ type botKey struct{}
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, api.Health{Status: api.Ok, Streams: s.Transcoder.Active()})
+		stats := s.Cache.Stats()
+		writeJSON(w, http.StatusOK, api.Health{Status: api.Ok, Streams: s.Transcoder.Active(), Cache: &stats})
 	})
 	mux.Handle("POST /v1/resolve", s.auth(s.limited(http.HandlerFunc(s.handleResolve))))
 	mux.Handle("POST /v1/search", s.auth(s.limited(http.HandlerFunc(s.handleSearch))))
@@ -257,10 +262,22 @@ func (s *Server) handlePrefetch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Refs are validated against the registry when they are downloaded.
 	// The cache is shared and add-only: one bot's or server's request never
-	// drops another's songs.
-	s.Cache.Want(request.Refs)
+	// drops another's songs. It is keyed by the playable copy, so a playlist
+	// song is matched first (a match is kept for hours and shared with the
+	// stream that plays it); refs are validated there too.
+	refs := request.Refs
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*s.ResolveLimit)
+		defer cancel()
+		var playable []string
+		for _, ref := range refs {
+			if p, err := s.Resolver.PlayableRef(ctx, ref); err == nil {
+				playable = append(playable, p)
+			}
+		}
+		s.Cache.Want(playable)
+	}()
 	w.WriteHeader(http.StatusAccepted)
 }
 
@@ -318,6 +335,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	// Resolve first, even for a cached file, so an invalid or disabled ref
 	// is refused rather than served from the cache.
+	// Everything below (the cache, saving, the media URL) works on the
+	// playable copy, so a song played from a Spotify playlist and from a
+	// YouTube link is one file.
+	ref, err := s.Resolver.PlayableRef(ctx, ref)
+	if err != nil {
+		s.writeError(w, r, err, "stream")
+		return
+	}
 	media, err := s.Resolver.Media(ctx, ref, false)
 	if err != nil {
 		s.writeError(w, r, err, "stream")
