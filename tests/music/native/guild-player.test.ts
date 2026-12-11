@@ -95,6 +95,27 @@ describe("GuildPlayer", () => {
     expect(player.current?.track.ref).toBe("b");
   });
 
+  it("keeps reopening a long stream whose drops come after healthy playback", async () => {
+    const { player, session, media, events } = setup();
+    await player.add([item("live", { isLive: true, durationMs: 0 }), item("b")]);
+    for (let drop = 0; drop < 6; drop += 1) {
+      session.end("error", 4 * 3_600_000);
+      await flush();
+    }
+    expect(media.streams.map((call) => call.ref)).toEqual(Array(7).fill("live"));
+    expect(types(events)).not.toContain("trackFailed");
+  });
+
+  it("still skips a stream that keeps dropping at once", async () => {
+    const { player, session, media } = setup();
+    await player.add([item("a"), item("b")]);
+    for (let drop = 0; drop < 4; drop += 1) {
+      session.end("error", 1_000);
+      await flush();
+    }
+    expect(media.streams.map((call) => call.ref)).toEqual(["a", "a", "a", "a", "b"]);
+  });
+
   it("skips a refused item at once", async () => {
     const { player, media, sleeps } = setup();
     media.openBehaviour = (call): Promise<Readable> => call.ref === "gone" ? Promise.reject(new MusicSourceRefusedError("not_found", "gone")) : Promise.resolve(Readable.from([]));
@@ -135,7 +156,6 @@ describe("GuildPlayer", () => {
     session.disconnect();
     expect(session.destroyed).toBe(true);
     expect(player.isDestroyed).toBe(true);
-    expect(media.prefetched.at(-1)).toEqual([]);
     expect(types(events).at(-1)).toBe("destroyed");
   });
 });

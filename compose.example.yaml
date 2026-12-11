@@ -102,14 +102,19 @@ services:
       MUSIC_MATCH_ORDER: ${MUSIC_MATCH_ORDER:-youtube-isrc,youtube,soundcloud}
       SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
       SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
-      MUSIC_CACHE_MAX_MB: 448
+      # The shared song cache (a volume, kept across restarts): songs played
+      # often stay, the least recently played go first when it is full.
+      MUSIC_CACHE_MAX_MB: ${MUSIC_CACHE_MAX_MB:-2048}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     tmpfs:
-      - /cache:size=512m,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700
+      # HOME and yt-dlp's own cache; the songs are in the volume below.
+      - /cache:size=64m,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700
       - /tmp:size=16m,noexec,nosuid,nodev
-    mem_limit: 768m
+    volumes:
+      - media-audio:/cache/audio
+    mem_limit: 512m
     pids_limit: 256
     # Optional (plan §4.8): a throwaway account's cookies as a secret.
     # secrets: [youtube-cookies]   and   YT_DLP_COOKIES_FILE: /run/secrets/youtube-cookies
@@ -132,3 +137,7 @@ services:
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}
+
+volumes:
+  # The media service's shared song cache (MUSIC_CACHE_MAX_MB caps it).
+  media-audio:

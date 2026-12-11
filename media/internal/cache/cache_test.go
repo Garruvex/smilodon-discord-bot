@@ -11,18 +11,13 @@ import (
 	"time"
 )
 
-func newCache(t *testing.T, max int64, download Downloader) (*Cache, context.CancelFunc) {
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+func open(t *testing.T, dir string, max int64, download Downloader) (*Cache, context.CancelFunc) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "leftover"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c, err := New(Config{Dir: dir, MaxBytes: max, TTL: time.Hour, Workers: 2}, download, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	c, err := New(Config{Dir: dir, MaxBytes: max, MaxFileBytes: 1 << 20, Workers: 2}, download, quiet)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "leftover")); !os.IsNotExist(err) {
-		t.Fatal("startup didn't empty the directory")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.Start(ctx)
@@ -46,16 +41,19 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
-func TestDownloadsWantedRefsOnceAndHashesNames(t *testing.T) {
+func cached(c *Cache, ref string) bool { _, ok := c.Lookup(ref); return ok }
+
+func TestOneDownloadForEveryAskerAndHashedNames(t *testing.T) {
 	var calls atomic.Int32
-	c, cancel := newCache(t, 1<<20, func(ctx context.Context, ref, dest string) error {
+	c, cancel := open(t, t.TempDir(), 1<<20, func(ctx context.Context, ref, dest string) error {
 		calls.Add(1)
 		time.Sleep(20 * time.Millisecond)
 		return writeBytes(10)(ctx, ref, dest)
 	})
-	c.Want("yohta", []string{"youtube:aaaaaaaaaaa"})
-	c.Want("pinecone", []string{"youtube:aaaaaaaaaaa"})
-	waitFor(t, func() bool { _, ok := c.Lookup("youtube:aaaaaaaaaaa"); return ok })
+	defer cancel()
+	c.Want([]string{"youtube:aaaaaaaaaaa"})
+	c.Want([]string{"youtube:aaaaaaaaaaa"})
+	waitFor(t, func() bool { return cached(c, "youtube:aaaaaaaaaaa") })
 	path, _ := c.Lookup("youtube:aaaaaaaaaaa")
 	if filepath.Base(path) != Key("youtube:aaaaaaaaaaa") {
 		t.Errorf("file name %s", path)
@@ -64,32 +62,75 @@ func TestDownloadsWantedRefsOnceAndHashesNames(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Errorf("downloaded %d times", calls.Load())
 	}
+}
+
+func TestWantOnlyAddsAndOverCapDropsTheLeastRecentlyPlayed(t *testing.T) {
+	c, cancel := open(t, t.TempDir(), 25, writeBytes(10))
+	defer cancel()
+	c.Want([]string{"r1"})
+	waitFor(t, func() bool { return cached(c, "r1") })
+	c.Want([]string{"r2"})
+	waitFor(t, func() bool { return cached(c, "r2") })
+	// r1 played again: r2 is now the least recently played.
+	time.Sleep(5 * time.Millisecond)
+	c.Lookup("r1")
+	c.Want([]string{"r3"})
+	waitFor(t, func() bool { return cached(c, "r3") })
+	if !cached(c, "r1") || cached(c, "r2") || c.Size() != 20 {
+		t.Errorf("r1 %v, r2 %v, size %d", cached(c, "r1"), cached(c, "r2"), c.Size())
+	}
+}
+
+func TestSongsSurviveARestartAndLeftoversDoNot(t *testing.T) {
+	dir := t.TempDir()
+	c, cancel := open(t, dir, 1<<20, writeBytes(10))
+	c.Want([]string{"keep"})
+	waitFor(t, func() bool { return cached(c, "keep") })
+	w := c.NewWriter("half")
+	_, _ = w.Write([]byte("partial"))
+	_ = w.file.Close() // a stream cut off by the shutdown
 	cancel()
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if names, _ := os.ReadDir(c.cfg.Dir); len(names) != 0 {
-		t.Errorf("shutdown left %d files", len(names))
+	if err := os.WriteFile(filepath.Join(dir, "stray"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-}
+	// A partial left by a crash (Close never ran).
+	if err := os.WriteFile(filepath.Join(dir, Key("crash")+".123.partial"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-func TestEvictsUnwantedOverCapAndKeepsWanted(t *testing.T) {
-	c, cancel := newCache(t, 25, writeBytes(10))
+	again, cancel := open(t, dir, 1<<20, writeBytes(10))
 	defer cancel()
-	c.Want("a", []string{"r1", "r2"})
-	waitFor(t, func() bool { return c.Size() == 20 })
-	c.Want("a", []string{"r3"})
-	waitFor(t, func() bool { _, ok := c.Lookup("r3"); return ok })
-	if c.Size() > 25 {
-		t.Errorf("size %d over cap", c.Size())
+	if !cached(again, "keep") || cached(again, "half") || again.Size() != 10 {
+		t.Errorf("keep %v, half %v, size %d", cached(again, "keep"), cached(again, "half"), again.Size())
 	}
-	if _, ok := c.Lookup("r3"); !ok {
-		t.Error("wanted file was evicted")
+	names, _ := os.ReadDir(dir)
+	if len(names) != 1 {
+		t.Errorf("startup kept %d files", len(names))
 	}
 }
 
-func TestTTLAndFailedDownloads(t *testing.T) {
-	c, cancel := newCache(t, 1<<20, func(_ context.Context, ref, dest string) error {
+func TestRestartOrdersByFileTimeAndTrimsToTheCap(t *testing.T) {
+	dir := t.TempDir()
+	old, recent := filepath.Join(dir, Key("old")), filepath.Join(dir, Key("recent"))
+	for _, path := range []string{old, recent} {
+		if err := os.WriteFile(path, make([]byte, 10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(old, past, past)
+	c, cancel := open(t, dir, 15, writeBytes(10))
+	defer cancel()
+	if cached(c, "old") || !cached(c, "recent") {
+		t.Error("restart didn't drop the least recently played file")
+	}
+}
+
+func TestFailedDownloadsLeaveNothing(t *testing.T) {
+	c, cancel := open(t, t.TempDir(), 1<<20, func(_ context.Context, ref, dest string) error {
 		if ref == "bad" {
 			_ = os.WriteFile(dest, []byte("half"), 0o600)
 			return ErrNotCacheable
@@ -97,29 +138,45 @@ func TestTTLAndFailedDownloads(t *testing.T) {
 		return os.WriteFile(dest, []byte("ok"), 0o600)
 	})
 	defer cancel()
-	c.Want("a", []string{"bad", "good"})
-	waitFor(t, func() bool { _, ok := c.Lookup("good"); return ok })
-	if _, ok := c.Lookup("bad"); ok {
+	c.Want([]string{"bad", "good"})
+	waitFor(t, func() bool { return cached(c, "good") })
+	time.Sleep(20 * time.Millisecond)
+	if cached(c, "bad") {
 		t.Error("failed download was cached")
 	}
-	if _, err := os.Stat(filepath.Join(c.cfg.Dir, Key("bad")+".partial")); !os.IsNotExist(err) {
-		t.Error("partial file left behind")
-	}
-	c.Want("a", nil)
-	c.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
-	c.Sweep()
-	if _, ok := c.Lookup("good"); ok {
-		t.Error("expired file kept")
+	if names, _ := os.ReadDir(c.cfg.Dir); len(names) != 1 {
+		t.Errorf("%d files left", len(names))
 	}
 }
 
-func TestUnwantedRefIsNotDownloaded(t *testing.T) {
-	var calls atomic.Int32
-	c, cancel := newCache(t, 1<<20, func(context.Context, string, string) error { calls.Add(1); return nil })
+func TestWriterKeepsAFinishedSongOnly(t *testing.T) {
+	c, cancel := open(t, t.TempDir(), 1<<20, writeBytes(10))
 	defer cancel()
-	c.wanted["a"] = map[string]bool{}
-	c.fetch(context.Background(), "nobody-wants-this")
-	if calls.Load() != 0 {
-		t.Error("downloaded an unwanted ref")
+
+	w := c.NewWriter("played")
+	_, _ = w.Write([]byte("whole song"))
+	w.Commit()
+	path, ok := c.Lookup("played")
+	if body, _ := os.ReadFile(path); !ok || string(body) != "whole song" {
+		t.Errorf("committed song: %v %q", ok, body)
+	}
+	if c.NewWriter("played") != nil {
+		t.Error("a cached song is saved again")
+	}
+
+	skipped := c.NewWriter("skipped")
+	_, _ = skipped.Write([]byte("half"))
+	skipped.Abort()
+
+	big := c.NewWriter("big")
+	if n, err := big.Write(make([]byte, 2<<20)); n != 2<<20 || err != nil {
+		t.Errorf("an oversized write must not fail the stream: %d %v", n, err)
+	}
+	big.Commit()
+	if cached(c, "skipped") || cached(c, "big") {
+		t.Error("kept an aborted or oversized song")
+	}
+	if names, _ := os.ReadDir(c.cfg.Dir); len(names) != 1 {
+		t.Errorf("%d files left", len(names))
 	}
 }

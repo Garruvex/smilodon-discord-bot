@@ -53,7 +53,7 @@ paths:
             schema: { $ref: "#/components/schemas/PrefetchRequest" }
       responses:
         "202":
-          description: Accepted. Exactly these refs are kept warm for the calling bot.
+          description: Accepted. These refs are downloaded into the shared song cache if they aren't there yet.
   /v1/stream:
     get:
       operationId: stream
@@ -97,6 +97,17 @@ components:
       properties:
         status: { type: string, enum: [ok] }
         streams: { type: integer, minimum: 0 }
+        cache: { $ref: "#/components/schemas/CacheStats" }
+    CacheStats:
+      type: object
+      description: The shared song cache since the service started (files and bytes are current).
+      required: [files, bytes, hits, misses, saved]
+      properties:
+        files: { type: integer, minimum: 0 }
+        bytes: { type: integer, minimum: 0 }
+        hits: { type: integer, minimum: 0, description: "Streams played from a cached file." }
+        misses: { type: integer, minimum: 0, description: "Streams with no cached file." }
+        saved: { type: integer, minimum: 0, description: "Songs added, by prefetch or while playing." }
     TrackRef:
       type: object
       required: [ref, title, author, durationMs, isLive, artworkUrl, pageUrl, source]

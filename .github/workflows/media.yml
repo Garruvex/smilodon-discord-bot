@@ -20,6 +20,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: media/go.mod
+          # The newest patch release, so govulncheck judges the standard
+          # library the Docker image (golang:1.26-alpine) actually builds with.
+          check-latest: true
           cache-dependency-path: media/go.sum
       - name: Generated code is current
         run: go generate ./... && git diff --exit-code

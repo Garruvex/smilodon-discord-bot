@@ -25,6 +25,10 @@ import (
 // doesn't delay the start.
 const ChunkBytes = 10 << 20
 
+// maxResumes is how many dropped connections in a row are resumed from the
+// byte they reached before the read fails.
+const maxResumes = 3
+
 // Applies reports whether rawURL is one this package should read: https on
 // a host that throttles open-ended reads.
 func Applies(rawURL string) bool {
@@ -66,7 +70,12 @@ type Reader struct {
 	total  int64 // -1 until a response says
 	body   io.ReadCloser
 	done   bool
-	err    error // the last request error, for logs
+	// complete is set when the resource was read to its end (not when the
+	// reader was closed or failed).
+	complete bool
+	// Drops resumed in a row without any data between them.
+	resumes int
+	err     error // the last request error, for logs
 }
 
 // Err is the error that stopped the reader, if any. ffmpeg only reports
@@ -80,6 +89,37 @@ func New(ctx context.Context, client *http.Client, rawURL string, headers map[st
 		client = DefaultClient
 	}
 	return &Reader{ctx: ctx, client: client, url: rawURL, headers: headers, chunk: ChunkBytes, total: -1}
+}
+
+// NewAt is New starting offset bytes into the resource.
+func NewAt(ctx context.Context, client *http.Client, rawURL string, headers map[string]string, offset int64) *Reader {
+	r := New(ctx, client, rawURL, headers)
+	r.offset = offset
+	return r
+}
+
+// Complete reports whether the whole resource was read.
+func (r *Reader) Complete() bool { return r.complete }
+
+// Total is the resource's size, or -1 while no response has said.
+func (r *Reader) Total() int64 { return r.total }
+
+// Prime sends the first range request now, so Total is known before any
+// data is read.
+func (r *Reader) Prime() error {
+	if r.body != nil || r.done {
+		return nil
+	}
+	if err := r.next(); err != nil {
+		r.err = err
+		return err
+	}
+	return nil
+}
+
+func (r *Reader) finish() {
+	r.done = true
+	r.complete = true
 }
 
 func (r *Reader) Read(p []byte) (int, error) {
@@ -96,11 +136,23 @@ func (r *Reader) Read(p []byte) (int, error) {
 		}
 		n, err := r.body.Read(p)
 		r.offset += int64(n)
+		if n > 0 {
+			r.resumes = 0
+		}
+		if err != nil && !errors.Is(err, io.EOF) && r.total >= 0 && r.ctx.Err() == nil && r.resumes < maxResumes {
+			// The host dropped the connection mid-range (seen live as a
+			// "connection reset by peer"): ask again from the byte reached,
+			// so the song plays on and can still be saved whole.
+			_ = r.body.Close()
+			r.body = nil
+			r.resumes++
+			err = nil
+		}
 		if errors.Is(err, io.EOF) {
 			_ = r.body.Close()
 			r.body = nil
 			if r.total >= 0 && r.offset >= r.total {
-				r.done = true
+				r.finish()
 			}
 			err = nil
 		}
@@ -134,7 +186,7 @@ func (r *Reader) next() error {
 		}
 		if resp.ContentLength == 0 {
 			_ = resp.Body.Close()
-			r.done = true
+			r.finish()
 			return nil
 		}
 		r.body = resp.Body
@@ -148,7 +200,7 @@ func (r *Reader) next() error {
 		r.body = &lastBody{resp.Body, r}
 	case http.StatusRequestedRangeNotSatisfiable:
 		_ = resp.Body.Close()
-		r.done = true
+		r.finish()
 	default:
 		_ = resp.Body.Close()
 		return fmt.Errorf("ranged: HTTP %d", resp.StatusCode)
@@ -165,7 +217,7 @@ type lastBody struct {
 func (b *lastBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if errors.Is(err, io.EOF) {
-		b.r.done = true
+		b.r.finish()
 	}
 	return n, err
 }

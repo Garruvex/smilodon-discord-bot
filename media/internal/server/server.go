@@ -28,12 +28,32 @@ type Resolver interface {
 	Resolve(ctx context.Context, query string) (api.ResolveResponse, error)
 	Search(ctx context.Context, text string, limit int) ([]api.TrackRef, error)
 	Media(ctx context.Context, ref string, fresh bool) (ytdlp.Media, error)
+	// PlayableRef is the copy behind ref: ref itself, or for a playlist
+	// song ("spotify:<id>") the one it is matched to.
+	PlayableRef(ctx context.Context, ref string) (string, error)
 }
 
-// Cache is what the handlers need from cache.Cache.
+// Cache is what the handlers need from the shared audio cache.
 type Cache interface {
 	Lookup(ref string) (string, bool)
-	Want(bot string, refs []string)
+	Want(refs []string)
+	// Saver starts saving ref's audio as it streams, or returns nil when
+	// there is nothing to save (already cached).
+	Saver(ref string) Saver
+	Stats() api.CacheStats
+}
+
+// Saver keeps a song read while streaming: Commit once the whole song was
+// read, Abort otherwise.
+type Saver interface {
+	io.Writer
+	Commit()
+	Abort()
+}
+
+// SeekProxy lets ffmpeg seek in a throttled media URL (ranged.Proxy).
+type SeekProxy interface {
+	Register(rawURL string, headers map[string]string) (local string, release func())
 }
 
 // Transcoder is what the handlers need from transcode.Transcoder.
@@ -44,10 +64,16 @@ type Transcoder interface {
 
 // Server holds the handlers' dependencies.
 type Server struct {
-	Tokens       map[string]string // bot name -> token
-	Resolver     Resolver
-	Cache        Cache
-	Transcoder   Transcoder
+	Tokens     map[string]string // bot name -> token
+	Resolver   Resolver
+	Cache      Cache
+	Transcoder Transcoder
+	// Optional: without it a stream that starts part-way reads from the
+	// song's start.
+	SeekProxy SeekProxy
+	// Cacheable says whether a song may be kept in the cache (not a
+	// livestream, a long mix or a signed link). Nil keeps nothing.
+	Cacheable    func(ref string, media ytdlp.Media) bool
 	Log          *slog.Logger
 	ResolveLimit time.Duration // resolve/search timeout
 	// Requests per bot per minute for resolve and search.
@@ -68,7 +94,8 @@ type botKey struct{}
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, api.Health{Status: api.Ok, Streams: s.Transcoder.Active()})
+		stats := s.Cache.Stats()
+		writeJSON(w, http.StatusOK, api.Health{Status: api.Ok, Streams: s.Transcoder.Active(), Cache: &stats})
 	})
 	mux.Handle("POST /v1/resolve", s.auth(s.limited(http.HandlerFunc(s.handleResolve))))
 	mux.Handle("POST /v1/search", s.auth(s.limited(http.HandlerFunc(s.handleSearch))))
@@ -235,8 +262,22 @@ func (s *Server) handlePrefetch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Refs are validated against the registry when they are downloaded.
-	s.Cache.Want(botOf(r), request.Refs)
+	// The cache is shared and add-only: one bot's or server's request never
+	// drops another's songs. It is keyed by the playable copy, so a playlist
+	// song is matched first (a match is kept for hours and shared with the
+	// stream that plays it); refs are validated there too.
+	refs := request.Refs
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*s.ResolveLimit)
+		defer cancel()
+		var playable []string
+		for _, ref := range refs {
+			if p, err := s.Resolver.PlayableRef(ctx, ref); err == nil {
+				playable = append(playable, p)
+			}
+		}
+		s.Cache.Want(playable)
+	}()
 	w.WriteHeader(http.StatusAccepted)
 }
 
@@ -294,27 +335,30 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	// Resolve first, even for a cached file, so an invalid or disabled ref
 	// is refused rather than served from the cache.
+	// Everything below (the cache, saving, the media URL) works on the
+	// playable copy, so a song played from a Spotify playlist and from a
+	// YouTube link is one file.
+	ref, err := s.Resolver.PlayableRef(ctx, ref)
+	if err != nil {
+		s.writeError(w, r, err, "stream")
+		return
+	}
 	media, err := s.Resolver.Media(ctx, ref, false)
 	if err != nil {
 		s.writeError(w, r, err, "stream")
 		return
 	}
-	input := streamInput(ctx, media)
-	if file, ok := s.Cache.Lookup(ref); ok {
-		input = transcode.Input{File: file}
-	}
-	err = s.Transcoder.Run(ctx, input, opts, out)
-	err = withReaderErr(err, input)
-	// A media URL can expire or be refused between resolve and play; when
-	// nothing was sent yet, resolve again once and retry.
-	if err != nil && out.written == 0 && ctx.Err() == nil && input.File == "" && !errors.Is(err, transcode.ErrBusy) {
-		s.Log.Info("stream failed before any audio; re-resolving", "bot", botOf(r), "ref", ref, "error", err)
-		if media, err = s.Resolver.Media(ctx, ref, true); err != nil {
+	fromFile, err := s.play(ctx, ref, media, opts, out, true)
+	// Nothing sent yet: a media URL can expire or be refused between
+	// resolve and play, so resolve again (a cached file that failed just
+	// falls back to the network) and retry once.
+	if err != nil && out.written == 0 && ctx.Err() == nil && !errors.Is(err, transcode.ErrBusy) {
+		s.Log.Info("stream failed before any audio; retrying", "bot", botOf(r), "ref", ref, "error", err)
+		if media, err = s.Resolver.Media(ctx, ref, !fromFile); err != nil {
 			s.writeError(w, r, err, "stream")
 			return
 		}
-		input = streamInput(ctx, media)
-		err = withReaderErr(s.Transcoder.Run(ctx, input, opts, out), input)
+		_, err = s.play(ctx, ref, media, opts, out, false)
 	}
 	switch {
 	case err == nil, ctx.Err() != nil:
@@ -331,20 +375,51 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// streamInput is what ffmpeg reads for resolved media: YouTube's media
-// hosts through range requests (an open-ended read is throttled to about
-// playback speed, which delayed the start by seconds), anything else by URL.
-func streamInput(ctx context.Context, media ytdlp.Media) transcode.Input {
-	if !media.IsLive && ranged.Applies(media.StreamURL) {
-		return transcode.Input{Reader: ranged.New(ctx, nil, media.StreamURL, media.Headers)}
+// play runs one ffmpeg for ref, reading the first of:
+//   - the cached file (when useCache and there is one);
+//   - for YouTube's throttled hosts starting part-way, the seek proxy;
+//   - for those hosts from the start, a full-speed ranged read, saved to
+//     the cache as it goes so the next play starts from disk;
+//   - otherwise the media URL itself.
+func (s *Server) play(ctx context.Context, ref string, media ytdlp.Media, opts transcode.Options, out io.Writer, useCache bool) (fromFile bool, err error) {
+	if useCache {
+		if file, ok := s.Cache.Lookup(ref); ok {
+			return true, s.Transcoder.Run(ctx, transcode.Input{File: file}, opts, out)
+		}
 	}
-	return transcode.Input{URL: media.StreamURL, Headers: media.Headers, IsLive: media.IsLive}
+	if media.IsLive || !ranged.Applies(media.StreamURL) {
+		return false, s.Transcoder.Run(ctx, transcode.Input{URL: media.StreamURL, Headers: media.Headers, IsLive: media.IsLive}, opts, out)
+	}
+	if opts.StartMs > 0 && s.SeekProxy != nil {
+		local, release := s.SeekProxy.Register(media.StreamURL, media.Headers)
+		defer release()
+		return false, s.Transcoder.Run(ctx, transcode.Input{URL: local, Local: true}, opts, out)
+	}
+	reader := ranged.New(ctx, nil, media.StreamURL, media.Headers)
+	input := transcode.Input{Reader: reader}
+	var saver Saver
+	if opts.StartMs == 0 && s.Cacheable != nil && s.Cacheable(ref, media) {
+		saver = s.Cache.Saver(ref)
+	}
+	if saver != nil {
+		input.Reader = readCloser{io.TeeReader(reader, saver), reader}
+	}
+	err = s.Transcoder.Run(ctx, input, opts, out)
+	if saver != nil {
+		if err == nil && reader.Complete() {
+			saver.Commit()
+		} else {
+			saver.Abort()
+		}
+	}
+	if err != nil && reader.Err() != nil {
+		err = fmt.Errorf("%w (input: %v)", err, reader.Err())
+	}
+	return false, err
 }
 
-// withReaderErr adds why a ranged input stopped to ffmpeg's error.
-func withReaderErr(err error, input transcode.Input) error {
-	if reader, ok := input.Reader.(*ranged.Reader); ok && err != nil && reader.Err() != nil {
-		return fmt.Errorf("%w (input: %v)", err, reader.Err())
-	}
-	return err
+// readCloser is a tee over a ranged reader that still closes the reader.
+type readCloser struct {
+	io.Reader
+	io.Closer
 }

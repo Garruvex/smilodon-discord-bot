@@ -23,6 +23,7 @@ type fakeResolver struct {
 	mu         sync.Mutex
 	mediaCalls []bool
 	err        error
+	streamURL  string // overrides the URL Media returns
 }
 
 func (f *fakeResolver) Resolve(_ context.Context, query string) (api.ResolveResponse, error) {
@@ -33,6 +34,14 @@ func (f *fakeResolver) Resolve(_ context.Context, query string) (api.ResolveResp
 }
 
 func (f *fakeResolver) Search(context.Context, string, int) ([]api.TrackRef, error) { return nil, nil }
+
+// PlayableRef matches "spotify:" songs to one YouTube copy.
+func (f *fakeResolver) PlayableRef(_ context.Context, ref string) (string, error) {
+	if strings.HasPrefix(ref, "spotify:") {
+		return "youtube:matched0001", nil
+	}
+	return ref, nil
+}
 
 func (f *fakeResolver) Media(_ context.Context, ref string, fresh bool) (ytdlp.Media, error) {
 	f.mu.Lock()
@@ -45,16 +54,65 @@ func (f *fakeResolver) Media(_ context.Context, ref string, fresh bool) (ytdlp.M
 	if fresh {
 		url = "https://fresh"
 	}
-	return ytdlp.Media{StreamURL: url}, nil
+	if f.streamURL != "" {
+		url = f.streamURL
+	}
+	return ytdlp.Media{StreamURL: url, DurationMs: 200_000}, nil
 }
 
 type fakeCache struct {
+	mu     sync.Mutex
 	files  map[string]string
-	wanted map[string][]string
+	looked []string
+	wanted []string
+	saved  []string
+	saver  *fakeSaver
 }
 
-func (f *fakeCache) Lookup(ref string) (string, bool) { p, ok := f.files[ref]; return p, ok }
-func (f *fakeCache) Want(bot string, refs []string)   { f.wanted[bot] = refs }
+func (f *fakeCache) Lookup(ref string) (string, bool) {
+	f.looked = append(f.looked, ref)
+	p, ok := f.files[ref]
+	return p, ok
+}
+
+func (f *fakeCache) Want(refs []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.wanted = append(f.wanted, refs...)
+}
+
+func (f *fakeCache) wantedNow() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.wanted...)
+}
+
+func (f *fakeCache) Saver(ref string) Saver {
+	f.saved = append(f.saved, ref)
+	if f.saver == nil {
+		return nil
+	}
+	return f.saver
+}
+
+func (f *fakeCache) Stats() api.CacheStats {
+	return api.CacheStats{Files: 3, Bytes: 30, Hits: 2, Misses: 1, Saved: 3}
+}
+
+type fakeSaver struct {
+	committed, aborted bool
+}
+
+func (f *fakeSaver) Write(p []byte) (int, error) { return len(p), nil }
+func (f *fakeSaver) Commit()                     { f.committed = true }
+func (f *fakeSaver) Abort()                      { f.aborted = true }
+
+type fakeProxy struct{ registered, released int }
+
+func (f *fakeProxy) Register(string, map[string]string) (string, func()) {
+	f.registered++
+	return "http://127.0.0.1:1/t/x", func() { f.released++ }
+}
 
 type fakeTranscoder struct {
 	inputs []transcode.Input
@@ -66,7 +124,7 @@ func (f *fakeTranscoder) Active() int { return 2 }
 func (f *fakeTranscoder) Run(_ context.Context, in transcode.Input, opts transcode.Options, w io.Writer) error {
 	f.inputs = append(f.inputs, in)
 	f.opts = append(f.opts, opts)
-	if in.URL == "https://old" {
+	if in.URL == "https://old" || in.File == "/cache/broken" || in.Reader != nil {
 		return errors.New("403")
 	}
 	_, err := w.Write([]byte("OggS"))
@@ -74,7 +132,7 @@ func (f *fakeTranscoder) Run(_ context.Context, in transcode.Input, opts transco
 }
 
 func setup() (*Server, *fakeResolver, *fakeCache, *fakeTranscoder) {
-	r, c, t := &fakeResolver{}, &fakeCache{files: map[string]string{}, wanted: map[string][]string{}}, &fakeTranscoder{}
+	r, c, t := &fakeResolver{}, &fakeCache{files: map[string]string{}}, &fakeTranscoder{}
 	return &Server{
 		Tokens: map[string]string{"yohta": token}, Resolver: r, Cache: c, Transcoder: t,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ResolveLimit: time.Second, RatePerMinute: 3,
@@ -99,7 +157,7 @@ func TestAuth(t *testing.T) {
 	if rec := do(s, "POST", "/v1/resolve", `{"query":"x"}`, "wrong"); rec.Code != 401 {
 		t.Errorf("wrong token: %d", rec.Code)
 	}
-	if rec := do(s, "GET", "/healthz", "", ""); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"status":"ok","streams":2}` {
+	if rec := do(s, "GET", "/healthz", "", ""); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"cache":{"bytes":30,"files":3,"hits":2,"misses":1,"saved":3},"status":"ok","streams":2}` {
 		t.Errorf("healthz: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -124,8 +182,15 @@ func TestResolveValidationRefusalsAndRateLimit(t *testing.T) {
 
 func TestPrefetch(t *testing.T) {
 	s, _, c, _ := setup()
-	if rec := do(s, "POST", "/v1/prefetch", `{"refs":["a","b"]}`, token); rec.Code != 202 || len(c.wanted["yohta"]) != 2 {
-		t.Errorf("prefetch: %d %v", rec.Code, c.wanted)
+	if rec := do(s, "POST", "/v1/prefetch", `{"refs":["youtube:a","spotify:b"]}`, token); rec.Code != 202 {
+		t.Errorf("prefetch: %d", rec.Code)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(c.wantedNow()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := c.wantedNow(); len(got) != 2 || got[0] != "youtube:a" || got[1] != "youtube:matched0001" {
+		t.Errorf("wanted %v (a playlist song is cached as its playable copy)", got)
 	}
 	if rec := do(s, "POST", "/v1/prefetch", `{"refs":["a","b","c"]}`, token); rec.Code != 400 {
 		t.Errorf("too many: %d", rec.Code)
@@ -184,5 +249,69 @@ func TestResolveWarmsTheFirstTracksMedia(t *testing.T) {
 			t.Fatalf("media lookups after resolve: %d, want 1", calls)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+const youtubeMedia = "https://rr1---sn-x.googlevideo.com/videoplayback"
+
+func TestStreamFromACachedFileThatFailsFallsBackToTheNetwork(t *testing.T) {
+	s, r, c, tr := setup()
+	c.files["youtube:aaaaaaaaaaa"] = "/cache/broken"
+	r.streamURL = "https://elsewhere.example/a.mp3"
+	if rec := do(s, "GET", "/v1/stream?ref=youtube:aaaaaaaaaaa", "", token); rec.Code != 200 {
+		t.Fatalf("stream: %d", rec.Code)
+	}
+	if len(tr.inputs) != 2 || tr.inputs[1].URL != "https://elsewhere.example/a.mp3" || r.mediaCalls[1] {
+		t.Errorf("inputs %+v, fresh lookups %v (a broken file isn't an expired URL)", tr.inputs, r.mediaCalls)
+	}
+}
+
+func TestStreamPartWayThroughUsesTheSeekProxy(t *testing.T) {
+	s, r, _, tr := setup()
+	proxy := &fakeProxy{}
+	s.SeekProxy = proxy
+	r.streamURL = youtubeMedia
+	if rec := do(s, "GET", "/v1/stream?ref=youtube:aaaaaaaaaaa&startMs=90000", "", token); rec.Code != 200 {
+		t.Fatalf("stream: %d", rec.Code)
+	}
+	in := tr.inputs[0]
+	if !in.Local || in.URL != "http://127.0.0.1:1/t/x" || proxy.registered != 1 || proxy.released != 1 {
+		t.Errorf("input %+v, proxy %+v", in, proxy)
+	}
+}
+
+func TestStreamFromTheStartIsSavedOnlyWhenComplete(t *testing.T) {
+	s, r, c, tr := setup()
+	c.saver = &fakeSaver{}
+	s.Cacheable = func(string, ytdlp.Media) bool { return true }
+	r.streamURL = youtubeMedia
+	// The fake transcoder fails ranged reads without reading them, so the
+	// song is never complete: nothing may be kept.
+	do(s, "GET", "/v1/stream?ref=youtube:aaaaaaaaaaa", "", token)
+	if tr.inputs[0].Reader == nil || c.saver.committed || !c.saver.aborted {
+		t.Errorf("input %+v, saver %+v", tr.inputs[0], c.saver)
+	}
+
+	c.saver = &fakeSaver{}
+	s.Cacheable = func(string, ytdlp.Media) bool { return false }
+	do(s, "GET", "/v1/stream?ref=youtube:aaaaaaaaaaa", "", token)
+	if c.saver.committed || c.saver.aborted {
+		t.Error("an uncacheable song was saved")
+	}
+}
+
+func TestStreamOfAPlaylistSongUsesItsPlayableCopy(t *testing.T) {
+	s, r, c, _ := setup()
+	c.saver = &fakeSaver{}
+	s.Cacheable = func(string, ytdlp.Media) bool { return true }
+	r.streamURL = youtubeMedia
+	do(s, "GET", "/v1/stream?ref=spotify:4uLU6hMCjMI75M1A2tKUQC", "", token)
+	if len(c.looked) == 0 || len(c.saved) == 0 {
+		t.Fatalf("looked up %v, saved %v", c.looked, c.saved)
+	}
+	for _, ref := range append(c.looked, c.saved...) {
+		if ref != "youtube:matched0001" {
+			t.Errorf("used %q: the cache must only see the playable copy", ref)
+		}
 	}
 }

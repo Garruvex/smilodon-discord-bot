@@ -4,9 +4,19 @@ import { z } from "zod";
 
 export const mediaApiVersion = "1";
 
+export const CacheStatsSchema = z.object({
+  files: z.number().int().min(0),
+  bytes: z.number().int().min(0),
+  hits: z.number().int().min(0),
+  misses: z.number().int().min(0),
+  saved: z.number().int().min(0),
+});
+export type CacheStats = z.infer<typeof CacheStatsSchema>;
+
 export const HealthSchema = z.object({
   status: z.enum(["ok"]),
   streams: z.number().int().min(0),
+  cache: CacheStatsSchema.optional(),
 });
 export type Health = z.infer<typeof HealthSchema>;
 

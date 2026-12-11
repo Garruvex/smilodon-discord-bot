@@ -164,7 +164,8 @@ MEDIA CONTAINER (one, shared by both bots; Go module media/)
    ├── internal/sources   Registry ─ PlayableSources (yt-dlp: YouTube, SoundCloud,
    │                      Bilibili, Mixcloud, Discord files, …)
    │                    ─ MetadataSources (Spotify, later KKBOX) ─ internal/match
-   ├── internal/cache     tmpfs, TTL, size cap, prefetch workers
+   ├── internal/cache     shared song cache: volume, size cap, LRU, prefetch workers
+   ├── internal/ranged    full-speed range reads of YouTube media; the seek proxy
    ├── internal/transcode ffmpeg → Ogg Opus; seek, volume, filters
    └── internal/ytdlp     the only package (with transcode) that starts processes
 ```
@@ -357,10 +358,11 @@ and "Topic" uploads.
 `yt-dlp-resolver.ts`), run with `exec.CommandContext` and an argument list,
 never a shell.
 
-**`internal/cache`** owns the tmpfs directory, the TTL, the size cap, the
-per-bot prefetch sets from `/v1/prefetch`, and the wipe on startup and on
-shutdown (§4.4). It is tested against a temporary directory with a fake
-downloader.
+**`internal/cache`** owns the shared song cache (§4.4): one directory for
+every bot and server, bounded by size alone, with the least recently
+played songs deleted first. Songs arrive from `/v1/prefetch` (add-only) and
+from streams that played a song to its end. It survives restarts and is
+tested against a temporary directory with a fake downloader.
 
 **`internal/transcode`** runs ffmpeg with input-side seek, the volume
 filter and the preset filter chains (§4.5), reading from a cached file when
@@ -428,7 +430,9 @@ be added to the bots while they share that network.
 
 - runs as a non-root user with a read-only root filesystem;
 - `cap_drop: [ALL]` and `security_opt: [no-new-privileges:true]`;
-- the cache is a `tmpfs` at 512 MB, mounted `noexec`;
+- the song cache is a named volume (`media-audio`) capped by
+  `MUSIC_CACHE_MAX_MB`, with hashed file names; HOME and yt-dlp's cache are
+  a small `noexec` tmpfs;
 - memory and pids limits;
 - holds only its secrets: the Spotify (later KKBOX) keys, the two bot
   tokens, and optionally the YouTube cookies file as a Docker secret (§4.8);
@@ -619,42 +623,44 @@ since late 2024. Before building this, check that the endpoints listed above
 (tracks, albums, playlists, search) are still available to the bot's app.
 Note that Spotify-owned editorial playlists may be refused.
 
-### 4.4 Prefetch with no gap (temporary cache)
+### 4.4 The shared song cache
 
-Each queue item goes through these states: `queued` → `resolving` →
-`resolved` (metadata plus media URL) → `buffering` → `buffered` (local
-file).
+People replay the same songs, so the media service keeps songs' audio on
+disk and plays them from there. **One cache serves every bot and every
+server:** a file is a song, whoever played or queued it.
 
-- **When to prefetch:** on every `track_started`, and whenever the queue
-  changes, the first **two** items after the current one are resolved, and
-  their audio is downloaded with
-  `yt-dlp -f <selector> --no-part -o <tmp>/<key>.partial` and renamed to
-  `<key>.<ext>` when complete. A partial file is never played. Without a
-  finished file, playback falls back to streaming the resolved URL. That
-  already removes the slow step (2–5 s of yt-dlp startup and extraction),
-  since ffmpeg starting on a URL takes about 300–800 ms and on a local file
-  about 50 ms.
-- **What is not prefetched:** livestreams; tracks over 60 minutes (resolve
-  only); anything while the cache is over its cap.
-- **Cache location:** a **tmpfs mount with a size limit** in the media
-  container, for example `tmpfs: /cache:size=512m,noexec`, never a volume.
-  Both bots share it, so a song queued on both is downloaded once. Each
-  bot's prefetch set (`/v1/prefetch`) is tracked separately, and a file is
-  kept while any bot still wants it.
-- **Eviction:** a file is deleted when its track finishes, unless it is
-  still needed by repeat-track, repeat-queue, or the `previous` stack within
-  the TTL. Otherwise eviction is LRU with a **TTL of 2 h** and a **size cap
-  of 512 MB for the media container** (configurable). A sweep runs every 10 minutes,
-  and the whole directory is **emptied on startup and on shutdown**. The
-  cache key is `sha256(source id + format id)`. File names never contain
-  titles, so the directory can't be browsed as a library.
+- **How songs get in:**
+  - **Prefetch.** On every track start and queue change, the bot asks for
+    the next two items (`/v1/prefetch`). The request only adds: it never
+    replaces or withdraws another bot's or server's songs. The download
+    reads the media URL the resolve already found (the same one the stream
+    will use) with full-speed range requests, so it doesn't run yt-dlp a
+    second time or hold one of its two slots while it downloads. Sources
+    without such URLs fall back to `yt-dlp --no-part`.
+  - **While playing.** A song streamed from YouTube's media hosts from its
+    start is written to the cache as it streams, and kept only if the whole
+    file was read (a skipped or failed song is dropped). So the second play
+    of any song starts from disk.
+- **What is never kept:** livestreams; items over 60 minutes or 200 MB;
+  sources marked not cacheable (DJ mixes, signed Discord uploads).
+- **Location:** a named volume (`media-audio` at `/cache/audio`), kept
+  across restarts and deploys. A file only gets its final name once it is
+  complete, so at startup every final-named file is a whole song;
+  anything else (`*.partial`, strays) is deleted. File names are a hash of
+  the ref, so the directory can't be browsed as a library.
+- **Eviction:** by size alone, `MUSIC_CACHE_MAX_MB` (2 GB by default, a few
+  hundred songs): when over the cap, the least recently played files go
+  first. Every play from the cache refreshes the file's time, so the order
+  survives restarts. There is no age limit: a song played often stays.
+- **Seek:** a cached song seeks in the file. Otherwise a stream that starts
+  part-way (a seek, a volume or filter change, a reopen after a drop) reads
+  YouTube's media through a loopback proxy in the media service: ffmpeg
+  can't seek in a pipe, but it can send range requests to the proxy, which
+  serves each from the asked offset in full-speed chunks. Before, a seek
+  read and discarded everything up to the target.
 - **Gap at the boundary:** the bot opens the next stream when the current
-  resource reaches Idle, and the media service starts ffmpeg on the cached
-  file. From a local file the first Ogg page arrives within
-  one 20 ms frame budget. True crossfade or gapless playback is out of scope.
-
-The PoC includes only the resolve-ahead refresh of the next item. The
-download-to-temp step is not built.
+  one ends; from a cached file the first Ogg page arrives within about one
+  20 ms frame. True crossfade or gapless playback is out of scope.
 
 ### 4.5 Filters as ffmpeg chains
 
@@ -773,7 +779,7 @@ with "nothing found".
 | Idle, per host | ~660 MB (Lavalink JVM) + 2 × 165 MB bots ≈ **990 MB** | Media container ~10–20 MB (Go binary, no streams) + 2 × ~170–180 MB bots (`@discordjs/voice`, `davey`, queues) ≈ **350–380 MB** |
 | Per playing server | Inside the JVM (Lavaplayer buffers, Opus encoder) | In the media container: one ffmpeg at ~15–30 MB RSS and ~1–3 % of one core. In the bot: ~1 % for Ogg demux, encryption and UDP. |
 | Per resolve | HTTP call to Lavalink | In the media container: one short-lived yt-dlp process (Python, plus Node for JS challenges) at ~60–120 MB for 1–5 s. With a semaphore of 2, the peak is about 250 MB. |
-| Prefetch cache | n/a | ≤ 512 MB tmpfs in the media container, shared by both bots. tmpfs counts as memory once filled, so size the cap with that in mind. |
+| Song cache | n/a | Disk, not memory: a volume capped at 2 GB by default, shared by both bots and kept across restarts. |
 
 Expected net result: about **610–640 MB saved while idle**, and while
 playing roughly 30 MB per active server plus short yt-dlp spikes, all in
@@ -791,7 +797,7 @@ measure `docker stats` and per-process RSS during §6 stage 2.
 | `MEDIA_ADDR` | media | `:8080` | `local:media` uses `127.0.0.1:8080`. |
 | `MUSIC_SOURCES` | media | every site (§4.2) | Add `spotify` to enable Spotify links. |
 | `MUSIC_SEARCH_ORDER`, `MUSIC_MATCH_ORDER` | media | `youtube`; `youtube-isrc,youtube,soundcloud` | Compose defaults search to `spotify,youtube`. |
-| `MUSIC_CACHE_DIR`, `MUSIC_CACHE_MAX_MB`, `MUSIC_CACHE_TTL_MINUTES` | media | `/cache/audio`, 512, 120 | Emptied on every start (§4.4). |
+| `MUSIC_CACHE_DIR`, `MUSIC_CACHE_MAX_MB` | media | `/cache/audio`, 2048 | Kept across restarts; least recently played deleted first (§4.4). |
 | `MUSIC_PLAYLIST_LIMIT`, `MEDIA_MAX_STREAMS` | media | 100, 20 | |
 | `YT_DLP_PATH`, `FFMPEG_PATH`, `YT_DLP_JS_RUNTIMES` | media | `yt-dlp`, `ffmpeg`, — | The image pins yt-dlp and sets `node` (QuickJS was 8 s per lookup). |
 | `YT_DLP_COOKIES_FILE` | media | — | Optional (§4.8). |

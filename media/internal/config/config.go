@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/sources"
 	"github.com/Garruvex/smilodon-discord-bot/media/internal/transcode"
@@ -24,7 +23,6 @@ type Config struct {
 	PlaylistLimit int
 	CacheDir      string
 	CacheMaxBytes int64
-	CacheTTL      time.Duration
 	MaxStreams    int
 	YtDlpPath     string
 	YtDlpArgs     []string
@@ -118,16 +116,13 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if cfg.MaxStreams, err = positiveInt(getenv, "MEDIA_MAX_STREAMS", 20); err != nil {
 		return Config{}, err
 	}
-	maxMB, err := positiveInt(getenv, "MUSIC_CACHE_MAX_MB", 512)
+	// The cache is shared by every bot and kept across restarts, so songs
+	// played often stay; it is bounded by size alone.
+	maxMB, err := positiveInt(getenv, "MUSIC_CACHE_MAX_MB", 2048)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.CacheMaxBytes = int64(maxMB) << 20
-	ttlMinutes, err := positiveInt(getenv, "MUSIC_CACHE_TTL_MINUTES", 120)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.CacheTTL = time.Duration(ttlMinutes) * time.Minute
 	if cookies := strings.TrimSpace(getenv("YT_DLP_COOKIES_FILE")); cookies != "" {
 		cfg.YtDlpArgs = append(cfg.YtDlpArgs, "--cookies", cookies)
 	}

@@ -15,7 +15,7 @@ if (-not $env:MEDIA_TOKENS) {
 if (-not $env:MEDIA_ADDR) { $env:MEDIA_ADDR = "127.0.0.1:8080" }
 $localYtDlp = Join-Path $toolsDirectory "yt-dlp.exe"
 if (-not $env:YT_DLP_PATH -and (Test-Path -LiteralPath $localYtDlp)) { $env:YT_DLP_PATH = $localYtDlp }
-# The service empties its cache directory on start, so it gets one of its own.
+# Its own song cache directory, kept between runs like the server's volume.
 $env:MUSIC_CACHE_DIR = Join-Path $toolsDirectory "media-cache"
 
 Push-Location (Join-Path $projectRoot "media")
