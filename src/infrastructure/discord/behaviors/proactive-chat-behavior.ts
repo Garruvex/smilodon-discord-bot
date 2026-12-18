@@ -1,3 +1,4 @@
+import { discordMemoryMode } from "./discord-memory-mode.js";
 import type { Message } from "discord.js";
 import type { Logger } from "pino";
 import { BehaviorEvent, BehaviorResult, type BotBehavior } from "../../../application/behaviors/behavior.js";
@@ -43,8 +44,9 @@ export class ProactiveChatBehavior implements BotBehavior<BehaviorEvent.MessageC
   private trigger(message: Message): OptionalTrigger | null {
     const botId = this.botId();
     const profile = message.guildId ? this.profiles.find(message.guildId) : null;
-    if (!botId || !profile || !profile.features.chatbot || passiveScopeReasons(profile, message.channelId, false).length > 0 ||
+    if (!botId || !profile || !profile.features.chatbot || discordMemoryMode(profile.chat.channelMemoryModes, message) === "disabled" || passiveScopeReasons(profile, message.channelId, false).length > 0 ||
         !message.inGuild() || message.author.bot || message.mentions.users.has(botId)) return null;
+    if (message.reference?.channelId && message.reference.channelId !== message.channelId) return null;
     if (addressesBotName(message.content, profile.displayName) || message.mentions.repliedUser?.id === botId ||
         message.reference?.messageId && message.channel?.messages?.cache?.get(message.reference.messageId)?.author.id === botId) return null;
     if (!message.content.trim() && !(message.attachments?.size ?? 0)) return null;

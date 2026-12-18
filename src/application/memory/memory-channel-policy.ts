@@ -4,8 +4,9 @@ export type ChannelMemoryMode = "shared" | "isolated" | "session_only" | "disabl
 export function resolveChannelMemoryMode(
   configuredModes: Readonly<Record<string, ChannelMemoryMode>>,
   channelId: string,
+  threadParentId?: string | null,
 ): ChannelMemoryMode {
-  return configuredModes[channelId] ?? "shared";
+  return configuredModes[channelId] ?? (threadParentId ? configuredModes[threadParentId] : undefined) ?? "shared";
 }
 
 export interface ResolvedMemoryScope {

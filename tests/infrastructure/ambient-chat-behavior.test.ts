@@ -181,6 +181,29 @@ describe("AmbientChatBehavior.matches", () => {
 });
 
 describe("AmbientChatBehavior outcome logs", () => {
+  it.each(["implicit_followup", "group_conversation"] as const)("delivers %s in the source thread and records only actual references", async (interaction) => {
+    const observe = vi.fn();
+    const run = async (_input: unknown, deliver: (response: ChatResponse) => Promise<string>): Promise<ChatResponse> => {
+      const response: ChatResponse = { text: "hello", ambientAction: "reply", reactionEmoji: null, historyReactions: [],
+        generatedImages: [], sources: [], userMemoryActions: [], guildKnowledgeCandidates: [], usage: null, webSearchUsed: false };
+      await deliver(response); return response;
+    };
+    vi.spyOn(ChatTurnSupport.prototype, "isEligible").mockResolvedValue(true);
+    const reply = vi.fn().mockResolvedValue({ id: "sent", content: "hello", reference: { messageId: "source" } });
+    const send = vi.fn().mockResolvedValue({ id: "sent", content: "hello" });
+    const source = { ...message(), id: "source", createdTimestamp: 1000, member: null, attachments: new Collection(), reply,
+      channel: { send, isThread: () => true, parentId: "parent" },
+      author: { id: "human", username: "Human", displayName: "Human", bot: false }, mentions: { users: new Collection() } } as unknown as Message;
+    await behavior(profile(), { run, observe } as unknown as ChatConversationService).execute(source, interaction);
+    if (interaction === "implicit_followup") {
+      expect(reply).toHaveBeenCalledWith(expect.objectContaining({ allowedMentions: { parse: [], repliedUser: false } }));
+      expect(send).not.toHaveBeenCalled();
+      expect(observe.mock.calls[0]![2]).toMatchObject({ replyToMessageId: "source", replyToAuthorId: "human" });
+    } else {
+      expect(send).toHaveBeenCalledOnce(); expect(reply).not.toHaveBeenCalled();
+      expect(observe.mock.calls[0]![2]).not.toHaveProperty("replyToMessageId");
+    }
+  });
   it("keeps a response/error path for a clear name address when generation fails", async () => {
     vi.spyOn(ChatTurnSupport.prototype, "isEligible").mockResolvedValue(true);
     const run = vi.fn(() => Promise.reject(new Error("provider unavailable")));

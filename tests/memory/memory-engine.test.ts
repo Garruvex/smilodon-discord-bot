@@ -9,6 +9,7 @@ import { SqliteMemoryRepository } from "../../src/infrastructure/persistence/sql
 import { defaultMemoryEngineLimits, type MemoryEngineLimits } from "../../src/application/memory/memory-engine.js";
 import type { MemoryEngine, MemoryRepository, ProposedMemory } from "../../src/application/memory/memory.js";
 import type { EmbeddingsClient } from "../../src/application/chat/embeddings-client.js";
+import { resolveChannelMemoryMode } from "../../src/application/memory/memory-channel-policy.js";
 import { unguardedMemoryEngine } from "../helpers/unguarded-memory-engine.js";
 
 function engineWithRepository(
@@ -116,6 +117,30 @@ describe("DefaultMemoryEngine.ingest — channel-mode enforcement", () => {
 });
 
 describe("DefaultMemoryEngine — recall respects isolation and audience", () => {
+  it("keeps sibling threads separate after reopening SQLite with inherited isolation", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "thread-isolation-"));
+    const modes = { parent: "isolated" } as const;
+    const open = (): ReturnType<typeof createSqliteDatabaseConnection> => createSqliteDatabaseConnection(directory);
+    const first = open();
+    try {
+      const writer = unguardedMemoryEngine(new SqliteMemoryRepository(first.database), null, null, undefined, null, null, null, () => true);
+      const result = await writer.ingest({ guildId: "guild", channelId: "thread-a",
+        channelMode: resolveChannelMemoryMode(modes, "thread-a", "parent"), assertedByUserId: "alice", sourceMessageId: null, source: "live", now: 100,
+        proposals: [{ action: "upsert", audience: "guild", kind: "fact", ownerUserId: null, subjectType: "member", subjectId: "alice",
+          topic: "activity", slot: "tavern.visited", statement: "visited the tavern", channelScoped: false }] });
+      expect(result.ingested[0]?.isolationChannelId).toBe("thread-a");
+    } finally { first.close(); }
+    const second = open();
+    try {
+      const reader = unguardedMemoryEngine(new SqliteMemoryRepository(second.database), null, null, undefined, null, null, null, () => true);
+      for (const channelId of ["thread-a", "thread-b", "parent"]) {
+        const found = await reader.recall({ guildId: "guild", channelId, channelMode: resolveChannelMemoryMode(modes, channelId, "parent"),
+          userId: "alice", message: "tavern", recentHistory: [], subjectIds: ["alice"], now: 200 });
+        expect(found.memories).toHaveLength(channelId === "thread-a" ? 1 : 0);
+      }
+    } finally { second.close(); }
+  });
+
   it("a #dnd-isolated memory is not recalled from #general", async () => {
     const memoryEngine = engine();
     // Self-reported (bob about bob) so it activates immediately — recall

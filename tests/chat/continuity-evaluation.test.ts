@@ -66,6 +66,10 @@ describe("continuity evaluation set (E1)", () => {
 });
 
 describe("continuity scoring (E2)", () => {
+  it("counts missing and wrong references as targeting failures", () => {
+    const rows = [null, "earlier", "final"].map((replyTargetMessageId) => row("en-control-mention", "direct", { replyTargetMessageId }));
+    expect(continuityMetrics(rows, cases).targetAccuracy).toBeCloseTo(1 / 3);
+  });
   it("counts a statement as used only with a required term and no forbidden one", () => {
     const item = cases.get("en-correction")!;
     expect(usesRequired(item, "It's on Monday now.")).toBe(true);

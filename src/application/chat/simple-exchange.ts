@@ -55,6 +55,8 @@ export function classifySimpleTurn(input: { events: readonly ChannelHistoryMessa
 // An unambiguous address to another human. Replying to one's own message is not one.
 function elsewhere(message: ChannelHistoryMessage, history: readonly ChannelHistoryMessage[], byId: ReadonlyMap<string, ChannelHistoryMessage>,
   botId: string, aliases: readonly RecipientAliases[]): boolean {
+  const tags = [...message.content.matchAll(/<@!?(\d+)>/gu)].map((match) => match[1]!);
+  if (tags.length) return !tags.includes(botId) && tags.some((id) => id !== message.authorId);
   const target = message.replyToAuthorId ?? (message.replyToMessageId ? byId.get(message.replyToMessageId)?.authorId : undefined);
   if (target) return target !== botId && target !== message.authorId;
   if (message.replyToMessageId) return false;

@@ -1,3 +1,4 @@
+import { conversationTarget, type TargetSettings } from "./conversation-target.js";
 import { hashContent } from "../assets/content-hash.js";
 import type { ChannelHistoryMessage, ChatImage, ChatRequest, ChatSource, ChatUser, ConversationEvent } from "./chat-provider.js";
 import { publicWebSources } from "./public-web-sources.js";
@@ -165,6 +166,14 @@ export class GuardedConversationContext {
   private readonly coverageReport: GuardedContextReport = { replyChain: 0, replyOverflow: 0, replyBounded: false, burst: 0, eligibleReactors: 0, omittedReactors: 0, requested: 40, fetched: 0, examined: 0, duplicates: 0, unverifiedBot: 0, invalidatedDerived: 0, selectedIds: [], oldestTimestampMs: null, newestTimestampMs: null, eligible: 0, selected: 0, pages: 0, targetedPages: 0,
     omitted: 0, truncated: 0, sourceReads: 0, anchor: 0, status: "end" };
   private sourceCurrent!: ChannelHistoryMessage;
+  // Routing may consult a wider window than generation. Keep it under
+  // validation, but do not reintroduce its attachments via the evidence cache.
+  private readonly routingOnly = new Set<string>();
+  private targetSilent = false;
+  private allowSession = true;
+  private targetedTurn = false;
+  private preferredPair: readonly string[] = [];
+  public get disengaged(): boolean { return this.targetSilent; }
   private sourceHistory: ChannelHistoryMessage[] = [];
   private sourceReplyChain: ChannelHistoryMessage[] = [];
   private sourceReplyOverflow: ChannelHistoryMessage[] = [];
@@ -185,7 +194,17 @@ export class GuardedConversationContext {
   // but that fell outside the history window. Oldest first; empty unless the anchor is on.
   public get anchor(): ChannelHistoryMessage[] { return immutableSnapshot(this.sourceAnchor); }
   public get retrievalHistory(): readonly { content: string }[] {
-    const messages = new Map(this.sourceHistory.map((event) => [event.messageId, { content: event.content, timestampMs: event.timestampMs }]));
+    // An explicit reply has its own authorized ancestry and must not
+    // borrow unrelated session or channel messages for the embedding query.
+    if (this.targetedTurn && this.sourceCurrent.replyToMessageId) {
+      return immutableSnapshot(this.sourceReplyChain.slice(-2).map(({ content }) => ({ content })));
+    }
+    const branch = [...this.sourceAnchor, ...this.sourceHistory, ...this.sourceBurst].filter((event) =>
+      event.messageId !== this.sourceCurrent.messageId && (this.targetedTurn || event.authorId === this.sourceCurrent.authorId ||
+        event.replyToAuthorId === this.sourceCurrent.authorId && this.evidenceOrigins.get(event.messageId) === "chat"));
+    const pair = branch.filter((event) => this.preferredPair.includes(event.messageId));
+    if (pair.length === 2) return immutableSnapshot(pair.sort((a, b) => a.timestampMs - b.timestampMs).map(({ content }) => ({ content })));
+    const messages = new Map(branch.map((event) => [event.messageId, { content: event.content, timestampMs: event.timestampMs }]));
     for (const [id, event] of this.sessionQueries) messages.set(id, event);
     return immutableSnapshot([...messages.values()].sort((left, right) => left.timestampMs - right.timestampMs).slice(-2).map(({ content }) => ({ content })));
   }
@@ -306,7 +325,7 @@ export class GuardedConversationContext {
   }
 
   public static async open(port: GuardedContextPort, input: { count: number; budget: number; minReactors?: number; burstIds: readonly string[]; event?: ConversationEvent; collectOverflow?: boolean;
-    priorAnswerAnchor?: PriorAnswerAnchorMode }): Promise<GuardedConversationContext> {
+    priorAnswerAnchor?: PriorAnswerAnchorMode; target?: TargetSettings }): Promise<GuardedConversationContext> {
     if (!isConversationSource(port)) throw new SocialOutputSuppressed();
     const lease = new GuardedConversationContext(port); port = lease.port;
     input = immutableSnapshot(input); lease.coverageReport.requested = input.count;
@@ -419,6 +438,28 @@ export class GuardedConversationContext {
         if (lease.reactionActors.size < (input.minReactors ?? 1)) { lease.coverageReport.status = "ineligible_reaction"; throw new SocialOutputSuppressed(); }
         lease.sourceEvent = { ...lease.sourceEvent, reactions };
       }
+      if (input.target && lease.sourceEvent.type === "message") {
+        const target = conversationTarget(current, [...lease.sourceHistory, ...lease.sourceAnchor, ...lease.sourceReplyChain, ...lease.sourceBurst], input.target);
+        lease.targetSilent = target.silent;
+        lease.allowSession = target.allowSession;
+        lease.targetedTurn = true;
+        lease.preferredPair = target.preferredPair;
+        const project = (events: ChannelHistoryMessage[]): ChannelHistoryMessage[] => events.filter((event) => {
+          if (target.include(event)) return true;
+          lease.routingOnly.add(event.messageId);
+          return false;
+        });
+        lease.sourceHistory = project(lease.sourceHistory);
+        lease.sourceBurst = project(lease.sourceBurst);
+        lease.sourceAnchor = project(lease.sourceAnchor);
+        lease.coverageReport.omitted += lease.routingOnly.size;
+        lease.coverageReport.oldestTimestampMs = lease.sourceHistory[0]?.timestampMs ?? null;
+        lease.coverageReport.newestTimestampMs = lease.sourceHistory.at(-1)?.timestampMs ?? null;
+        lease.coverageReport.selected = lease.sourceHistory.length;
+        lease.coverageReport.selectedIds = lease.sourceHistory.map((event) => event.messageId);
+        lease.coverageReport.anchor = lease.sourceAnchor.length;
+        lease.coverageReport.burst = lease.sourceBurst.length;
+      }
       const selected = new Map([current, ...lease.sourceReplyChain, ...lease.sourceAnchor, ...lease.sourceHistory, ...lease.sourceBurst].map((event) => [event.messageId, event]));
       for (const event of selected.values()) {
         const target = event.replyToMessageId ? selected.get(event.replyToMessageId) : null;
@@ -435,11 +476,11 @@ export class GuardedConversationContext {
   // it answered are retained like any other input. Shadow mode only reports where the match was.
   private async priorAnswer(answers: readonly ChannelHistoryMessage[], inWindow: ReadonlySet<string>, admit: boolean): Promise<void> {
     const current = this.sourceCurrent; const terms = continuityTerms(current.content);
-    const newestFirst = [...answers].sort((left, right) => right.timestampMs - left.timestampMs);
+    const newestFirst = answers.filter((answer) => answer.replyToMessageId).sort((left, right) => right.timestampMs - left.timestampMs);
     const asked = new Map<string, ChannelHistoryMessage | null>();
     let best: { answer: ChannelHistoryMessage; score: number } | null = null;
     for (const answer of newestFirst) {
-      const questionId = (await this.read(answer.messageId))?.sourceMessageId ?? answer.replyToMessageId ?? null;
+      const questionId = answer.replyToMessageId ?? null;
       const question = questionId && questionId !== current.messageId ? (await this.read(questionId))?.event ?? null : null;
       asked.set(answer.messageId, question ? compact(question) : null);
       const score = continuityScore(terms, continuityTerms(`${answer.content}\n${question?.content ?? ""}`), current.content,
@@ -465,15 +506,16 @@ export class GuardedConversationContext {
   public async sessions(exchanges: readonly ChatSessionExchange[]): Promise<ChatSessionExchange[]> {
     return this.phase(async () => {
       const selected: ChatSessionExchange[] = [];
-      if (!this.port.actorId || this.sourceEvent?.type === "reaction_snapshot") return selected;
+      if (!this.allowSession || !this.port.actorId || this.sourceEvent?.type === "reaction_snapshot") return selected;
       const actorId = this.port.actorId;
       const candidates = exchanges.slice(-4).flatMap((exchange) => {
+        if (exchange.user.createdAt > this.sourceCurrent.timestampMs || exchange.assistant.createdAt > this.sourceCurrent.timestampMs) return [];
         const proof = parseScopedContextProvenance(exchange.contextProvenance, { guildId: this.port.guildId, channelId: this.port.channelId, userId: actorId });
         const sourceId = exchange.user.sourceMessageId; const deliveryIds = exchange.assistant.messageIds;
         if (proof ? proof.purpose && proof.purpose !== "reply" || proof.coverage !== "complete" && !graphAncestryOnly(proof) ||
             proof.outputHash !== hashContent(exchange.assistant.content)
           : exchange.contextProvenance != null || this.port.retention !== "session") return [];
-        if (!sourceId || !deliveryIds?.length || deliveryIds.length > 32 || new Set(deliveryIds).size !== deliveryIds.length ||
+        if (!sourceId || this.routingOnly.has(sourceId) || !deliveryIds?.length || deliveryIds.some((id) => this.routingOnly.has(id)) || deliveryIds.length > 32 || new Set(deliveryIds).size !== deliveryIds.length ||
             exchange.user.content.length > 1000 || exchange.assistant.content.length > 2000) return [];
         return [{ exchange, proof, sourceId, deliveryIds }];
       });
@@ -482,18 +524,20 @@ export class GuardedConversationContext {
       await this.port.prepareValidation?.([...new Set([this.sourceCurrent.messageId, ...candidates.flatMap(({ sourceId, deliveryIds }) => [sourceId, ...deliveryIds])])], this.signal);
       for (const { exchange, proof, sourceId, deliveryIds } of candidates) {
         const human = await this.read(sourceId);
-        if (!human || human.origin !== "human" || human.event.authorId !== this.port.actorId || !human.event.content.startsWith(exchange.user.content)) continue;
+        if (!human || human.origin !== "human" || human.event.timestampMs >= this.sourceCurrent.timestampMs || human.event.authorId !== this.port.actorId || !human.event.content.startsWith(exchange.user.content)) continue;
         // The delivered parts carry the exchange's ancestry: each part is one input, admitted through its
         // own graph revision under the session reader. A session-only exchange stores no proof; its parts'
         // revisions, which expire with the session, are what admit it.
         if (proof && !await this.validateResources(proof) || !await this.admitThroughGraph("session", deliveryIds)) continue;
         let valid = true;
         let delivered = "";
-        let lastTime = -Infinity;
+        let lastTime = human.event.timestampMs;
         for (const id of deliveryIds) {
           const source = await this.read(id);
-          if (!source || source.origin !== "chat" || (!proof || source.sourceMessageId !== undefined) && source.sourceMessageId !== sourceId ||
-              source.event.timestampMs < lastTime) { valid = false; break; }
+          if (!source || source.origin !== "chat" ||
+              this.targetedTurn && id === deliveryIds[0] && source.event.replyToMessageId !== sourceId ||
+              (!proof || source.sourceMessageId !== undefined) && source.sourceMessageId !== sourceId ||
+              source.event.timestampMs >= this.sourceCurrent.timestampMs || source.event.timestampMs < lastTime) { valid = false; break; }
           lastTime = source.event.timestampMs; delivered += source.event.content;
         }
         const normalized = (value: string): string => value.replace(/\s+/gu, "");
@@ -935,7 +979,7 @@ export class GuardedConversationContext {
       const images: ChatImage[] = [];
       const chainIds = new Set([...this.sourceReplyChain, ...this.sourceReplyOverflow].map((event) => event.messageId));
       const candidates = [...new Map([this.sourceCurrent, ...[...this.sourceReplyChain].reverse(), ...[...this.sourceHistory].reverse(), ...[...this.sourceReplyOverflow].reverse(),
-        ...[...this.evidence.values()].reverse()].map((event) => [event.messageId, event])).values()].filter((event) => this.evidenceAssets.get(event.messageId)?.length);
+        ...[...this.evidence.values()].reverse()].map((event) => [event.messageId, event])).values()].filter((event) => !this.routingOnly.has(event.messageId) && this.evidenceAssets.get(event.messageId)?.length);
       if (!candidates.length) return images;
       await this.port.prepareValidation?.(candidates.map((event) => event.messageId), this.signal).catch(() => undefined);
       for (const event of candidates) {

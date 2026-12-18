@@ -78,6 +78,18 @@ async function sendWithRetry<T>(send: () => Promise<T>): Promise<T> {
   throw lastError;
 }
 
+// Share the recent Discord source IDs across the behaviors for one bot.
+// FIFO eviction bounds memory without a timer per message or a short replay gap.
+const recentSources = new WeakMap<object, Set<string>>();
+export function claimChatSource(owner: object, message: Message): boolean {
+  let seen = recentSources.get(owner);
+  if (!seen) { seen = new Set(); recentSources.set(owner, seen); }
+  if (seen.has(message.id)) return false;
+  if (seen.size >= 8192) seen.delete(seen.values().next().value!);
+  seen.add(message.id);
+  return true;
+}
+
 // Reply-chain resolution, image selection/loading, and reply formatting used
 // by both a direct-mention/reply turn and an ambient (name-mention) turn —
 // extracted from MentionChatBehavior so the two triggers share the exact
@@ -295,9 +307,6 @@ export class ChatTurnSupport {
           if (message.author.bot && origin?.origin !== "chat") return null;
           const user = this.toChatUser(message.author, actor);
           const event = { ...this.toChannelHistoryMessages([message])[0]!, author: { ...user, roleNames: [...user.roleNames].sort() }, content: message.content, imageCount: 0, replyToAuthorId: null, replyToAuthorDisplayName: null };
-          // Optional replies are sent without a Discord reply reference. The delivery record still
-          // names the message the bot answered, so the exchange stays visible to follow-up rules.
-          if (message.author.bot && !event.replyToMessageId && origin?.sourceMessageId && origin.sourceMessageId !== id) event.replyToMessageId = origin.sourceMessageId;
           return { event, sourceMessageId: origin?.sourceMessageId ?? null, assets: this.imageAssetDescriptors(message), origin: message.author.bot ? "chat" : "human", provenance: origin?.contextProvenance ?? null };
         };
         const result = resolve(); filtered.set(id, result); return result;
@@ -414,7 +423,8 @@ export class ChatTurnSupport {
   public toChannelHistoryMessages(messages: readonly Message[]): ChannelHistoryMessage[] {
     const selectedById = new Map(messages.map((message) => [message.id, message]));
     return messages.map((message) => {
-      const referenceId = message.reference?.messageId;
+      const referenceId = !message.reference?.channelId || message.reference.channelId === message.channelId
+        ? message.reference?.messageId : undefined;
       const target = referenceId
         ? selectedById.get(referenceId)
         : undefined;
@@ -573,6 +583,7 @@ export class ChatTurnSupport {
     maxImageAggregateBytes: number;
     sourceMessage?: Message;
     purpose?: ChatPurpose;
+    directed?: boolean;
     origin?: MessageOrigin;
     contextProvenance?: ContextProvenance | null;
     contextLease?: GuardedConversationContext;
@@ -581,7 +592,7 @@ export class ChatTurnSupport {
     characterIsCurrent?: (() => boolean) | undefined;
     characterCanDeliver?: (() => Promise<boolean>) | undefined;
     recordDelivery?: ((message: Message) => void) | undefined;
-  }): Promise<{ deliveredText: string; firstMessageId: string }> {
+  }): Promise<{ deliveredText: string; firstMessageId: string; firstReferenceId?: string }> {
     const plan = planChatDelivery(params.text, params.sources);
     const imagePlan = planImageDelivery(params.images, params.maxImageAggregateBytes);
 
@@ -642,6 +653,15 @@ export class ChatTurnSupport {
     };
     const sendAndRecord = async (send: () => Promise<Message>, expectedContent: string): Promise<Message> => {
       const sent = await sendWithRetry(async () => { await assertCurrent(); return withDiscordCaller("chat_text", send); });
+      // The send has already succeeded. Never retry a transport mismatch
+      // or register this output as evidence for another turn.
+      if (deliveredParts === 0 && params.directed !== undefined && params.sourceMessage) {
+        const source = params.sourceMessage;
+        const reference = sent.reference;
+        if (sent.channelId && sent.channelId !== source.channelId || sent.guildId && sent.guildId !== source.guildId ||
+            reference?.channelId && reference.channelId !== source.channelId || reference?.guildId && reference.guildId !== source.guildId ||
+            (params.directed ? reference?.messageId !== source.id : !!reference?.messageId)) throw new SocialOutputSuppressed();
+      }
       deliveredParts++; confirmedText.push(sent.content ?? expectedContent);
       emitChatDiagnostic(this.logger, { event: "chat.delivery.part", deliveredMessageId: sent.id, part: deliveredParts });
       try { params.recordDelivery?.(sent); }
@@ -700,7 +720,9 @@ export class ChatTurnSupport {
         messageId: params.sourceMessage.id, origin: params.origin, sourceMessageId: null, createdAt: Date.now(),
       }).catch((error: unknown) => this.logger.warn({ error }, "Failed to persist functional interaction origin"));
     }
-    return { deliveredText: partial ? confirmedText.join("\n\n") : params.text, firstMessageId: firstMessage.id };
+    return { deliveredText: partial ? confirmedText.join("\n\n") : params.text, firstMessageId: firstMessage.id,
+      ...(firstMessage.reference?.messageId && (!firstMessage.reference.channelId || firstMessage.reference.channelId === params.sourceMessage?.channelId)
+        ? { firstReferenceId: firstMessage.reference.messageId } : {}) };
   }
 
   // Applies the model's spontaneous reactions on OTHER channel messages (see

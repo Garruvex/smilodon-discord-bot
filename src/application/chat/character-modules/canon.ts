@@ -32,7 +32,7 @@ export class CanonModule implements CharacterModule {
     if (!this.services.hasUtility || turn.settings.modules.canon.freeze || !reply.text || serious(turn.request.message)) return null;
     // A guild-wide identity must not publish character observations learned
     // in an isolated/session-only channel. Owner-authored lore still wins.
-    if (resolveChannelMemoryMode(this.services.profile(turn).chat.channelMemoryModes, turn.request.channelId) !== "shared") return null;
+    if ((turn.request.channelMode ?? resolveChannelMemoryMode(this.services.profile(turn).chat.channelMemoryModes, turn.request.channelId)) !== "shared") return null;
     const old = await this.services.memory.read(this.services.profile(turn), this.services.query(turn), "canon", personaFingerprint(turn.request));
     const prompt = buildPersonalMemoryExtractionPrompt(userMessage, reply.text, turn.request.currentUser) +
       "\nAlso extract at most two stable fictional SELF-descriptions from confirmed character reply text, separately as facts. Never write member facts into character canon or use character speech as evidence of personal memory. Check each against ALL existing canon regardless of slot, and personality/lore. consistent=false for any contradiction or uncertainty; return no unsupported facts. Each quote must be verbatim. Data: " +

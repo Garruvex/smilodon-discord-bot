@@ -1,3 +1,4 @@
+import { discordMemoryMode } from "./discord-memory-mode.js";
 import type { Message, User } from "discord.js";
 import { chatDeliveryText } from "../../../application/i18n/chat-delivery.js";
 import { randomBytes } from "node:crypto";
@@ -25,7 +26,7 @@ import type { PersonaSource } from "../../../application/chat/persona-source.js"
 import type { ApplicationConfiguration } from "../../../config/configuration.js";
 import type { GuildConfigurationProvider } from "../../../config/guild-configuration-provider.js";
 import type { MessageReactionWatchStore } from "../../../application/chat/message-reaction-watch.js";
-import { ChatTurnSupport } from "./chat-turn-support.js";
+import { ChatTurnSupport, claimChatSource } from "./chat-turn-support.js";
 import { isInGameChannel, type IsGameChannel } from "./game-channel-guard.js";
 
 function createChatAccessDeniedLinkButton(url: string, label: string | null): ActionRowBuilder<ButtonBuilder> {
@@ -41,7 +42,6 @@ export class MentionChatBehavior implements BotBehavior<BehaviorEvent.MessageCre
   public readonly id = "mention-chat";
   public readonly event = BehaviorEvent.MessageCreated;
   public readonly priority = 100;
-  private readonly processedMessageIds = new Set<string>();
   private readonly chatAccess: MentionChatAccess;
   private readonly typing = new ChannelTypingManager();
   private readonly turnSupport: ChatTurnSupport;
@@ -74,10 +74,9 @@ export class MentionChatBehavior implements BotBehavior<BehaviorEvent.MessageCre
   public async matches(message: Message): Promise<boolean> {
     const botId = this.clientUserId();
     if (!botId || !message.inGuild() || message.author.bot) return false;
-    if (message.mentions.users.has(botId)) return true;
+    if (typedMention(message, botId)) return true;
     if (!message.reference?.messageId || message.reference.channelId && message.reference.channelId !== message.channelId) return false;
-    const allowFetch = async (): Promise<boolean> => !await isInGameChannel(message, this.isGameChannel) && (await this.chatAccess.resolve(message, "explicit_reply")).admission.admitted;
-    const resolved = await resolvesReplyToBot(message, botId, this.origins, 4000, allowFetch);
+    const resolved = await resolvesReplyToBot(message, botId, this.origins, 4000);
     if (!resolved) emitChatDiagnostic(this.logger, { event: "chat.route.skipped", behaviorId: this.id, reason: "unresolved_reply_origin" });
     return resolved;
   }
@@ -92,18 +91,17 @@ export class MentionChatBehavior implements BotBehavior<BehaviorEvent.MessageCre
       emitChatDiagnostic(this.logger, { event: "chat.route.skipped", behaviorId: this.id, reason: "chat_disabled" });
       return BehaviorResult.Continue;
     }
-    if (this.processedMessageIds.has(message.id)) {
+    if (!claimChatSource(this.conversation ?? this, message)) {
       emitChatDiagnostic(this.logger, { event: "chat.route.skipped", behaviorId: this.id, reason: "duplicate" });
       return BehaviorResult.StopPropagation;
     }
-    this.rememberMessage(message.id);
     if (await isInGameChannel(message, this.isGameChannel)) {
       emitChatDiagnostic(this.logger, { event: "chat.route.skipped", behaviorId: this.id, reason: "game_channel" });
       return BehaviorResult.Continue;
     }
 
     const botUserId = this.clientUserId();
-    const interaction = botUserId && message.mentions.users.has(botUserId) ? mentionInteraction(message.content, botUserId, message.attachments.size > 0) : "explicit_reply";
+    const interaction = botUserId && typedMention(message, botUserId) ? mentionInteraction(message.content, botUserId, message.attachments.size > 0) : "explicit_reply";
     const access = await this.chatAccess.resolve(message, interaction);
     if (!access.profile || access.reason === "chat_disabled") return BehaviorResult.StopPropagation;
     profile = access.profile;
@@ -189,10 +187,10 @@ export class MentionChatBehavior implements BotBehavior<BehaviorEvent.MessageCre
         const emptyFallbackContent = deliveredResponse.generatedImages.length > 0
           ? "Here you go!"
           : "I ran out of words. Very premium of me.";
-        const { deliveredText, firstMessageId } = await this.turnSupport.deliverChatResponse({
+        const { deliveredText, firstMessageId, firstReferenceId } = await this.turnSupport.deliverChatResponse({
           contextProvenance: deliveredResponse.contextProvenance ?? null,
           ...(deliveredResponse.contextLease ? { contextLease: deliveredResponse.contextLease } : {}),
-          sourceMessage: message, purpose: interaction, origin: deliveredResponse.outputOrigin ?? "chat",
+          sourceMessage: message, purpose: interaction, directed: true, origin: deliveredResponse.outputOrigin ?? "chat",
           sender: {
             first: async (payload) => {
               sentMessages.delivered = previewState.current
@@ -226,10 +224,10 @@ export class MentionChatBehavior implements BotBehavior<BehaviorEvent.MessageCre
           partialDeliveryNotice: chatDeliveryText[profile.language].partial,
           maxImageAggregateBytes: this.configuration.chatDelivery.maxGeneratedImageAggregateBytes,
         });
-        if (deliveredResponse.outputOrigin !== "tool" && botId && profile.chat.channelMemoryModes[message.channelId] !== "disabled") this.conversation!.observe(message.guildId, message.channelId, {
+        if (deliveredResponse.outputOrigin !== "tool" && botId && discordMemoryMode(profile.chat.channelMemoryModes, message) !== "disabled") this.conversation!.observe(message.guildId, message.channelId, {
           messageId: firstMessageId, timestampMs: Date.now(), authorId: botId, authorDisplayName: profile.displayName,
           content: deliveredText, imageCount: deliveredResponse.generatedImages.length,
-          replyToMessageId: message.id, replyToAuthorId: message.author.id,
+          ...(firstReferenceId === message.id ? { replyToMessageId: message.id, replyToAuthorId: message.author.id } : {}),
         });
         if (deliveredResponse.outputOrigin !== "tool" && this.profiles.find(message.guildId)?.features.reactionReplies &&
             this.messageReactionWatchStore && await this.turnSupport.isEligible(message, interaction)) {
@@ -338,11 +336,10 @@ export class MentionChatBehavior implements BotBehavior<BehaviorEvent.MessageCre
     if (!enabled) return;
     await user.send(note).catch(() => undefined);
   }
+}
 
-  private rememberMessage(messageId: string): void {
-    this.processedMessageIds.add(messageId);
-    const timer = setTimeout(() => this.processedMessageIds.delete(messageId), 5 * 60 * 1_000);
-    timer.unref();
-  }
-
+// Discord can include the replied user in mentions even without a typed tag.
+function typedMention(message: Message, botId: string): boolean {
+  return message.mentions.users.has(botId) && (!message.reference?.messageId ||
+    message.content.includes(`<@${botId}>`) || message.content.includes(`<@!${botId}>`));
 }

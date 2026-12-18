@@ -18,16 +18,14 @@ function setup(origins: MessageOriginStore | null = null): { behavior: MentionCh
   return { behavior, message, fetch };
 }
 describe("explicit reply routing bypasses optional accumulation", () => {
-  it("refreshes stale access before fetching an uncached reply with pings disabled", async () => {
-    const { logger } = captureDiagnosticLogger(); const document = freshDocument(); document.features.chatbot = true;
-    const { message, fetch } = setup();
-    const memberFetch = vi.fn().mockResolvedValue({ roles: { cache: new Map([[document.roles.botAdministrator[0]!, {}]]) } });
-    Object.assign(message, { member: null, guild: { members: { fetch: memberFetch } } });
-    fetch.mockResolvedValue({ guildId, channelId: "channel", author: { id: "bot" } });
-    const behavior = new MentionChatBehavior(() => "bot", { ownerUserIds: new Set() } as unknown as ApplicationConfiguration,
-      memoryProvider(document), null, {} as PersonaSource, logger);
+  it("does not let automatic reply pings bypass an unknown origin, but accepts a typed bot mention", async () => {
+    const { behavior, message, fetch } = setup();
+    Object.assign(message.mentions, { users: { has: () => true }, repliedUser: { id: "bot" } });
+    Object.assign(message, { content: "nice" });
+    expect(await behavior.matches(message)).toBe(false);
+    Object.assign(message, { content: "<@bot> can you explain this?" });
     expect(await behavior.matches(message)).toBe(true);
-    expect(memberFetch).toHaveBeenCalledOnce(); expect(fetch).toHaveBeenCalledExactlyOnceWith("bot-reply");
+    expect(fetch).not.toHaveBeenCalled();
   });
   it.each(["stale", "missing"] as const)("refreshes a %s member before refusing an authorized direct question", async (cacheState) => {
     const { logger, records } = captureDiagnosticLogger();
@@ -80,7 +78,9 @@ describe("explicit reply routing bypasses optional accumulation", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
   it("routes a reply to the bot through the direct path even with reply pings disabled and a minimum of 20", async () => {
-    const { behavior, message, fetch } = setup(); Object.assign(message.mentions, { repliedUser: { id: "bot" } });
+    const { behavior, message, fetch } = setup({ record: vi.fn(), forgetCitingMessages: vi.fn(),
+      find: vi.fn().mockResolvedValue({ guildId, channelId: "channel", messageId: "bot-reply", origin: "chat" }) });
+    Object.assign(message.mentions, { repliedUser: { id: "bot" } });
     expect(await behavior.matches(message)).toBe(true); expect(fetch).not.toHaveBeenCalled();
   });
   it("resolves uncached own replies from persisted chat origins without fetching human conversation history", async () => {

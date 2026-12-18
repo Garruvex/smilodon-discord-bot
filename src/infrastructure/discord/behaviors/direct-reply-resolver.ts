@@ -1,28 +1,21 @@
 import type { Message } from "discord.js";
 import type { MessageOriginStore } from "../../../application/chat/message-origin-store.js";
 
-// One same-channel hop, only for an explicit Discord reply. No channel scan,
-// recursive ancestry, or passive continuation fetch is authorized here.
-export async function resolvesReplyToBot(message: Message, botId: string, origins: MessageOriginStore | null, timeoutMs = 1500, allowFetch: boolean | (() => Promise<boolean>) = true): Promise<boolean> {
-  if (!message.guildId || !message.reference?.messageId || message.reference.channelId && message.reference.channelId !== message.channelId) return false;
-  const cached = message.mentions.repliedUser ?? message.channel.messages.cache?.get(message.reference.messageId)?.author;
-  if (cached && cached.id !== botId) return false;
-  if (cached && !origins) return true;
+// Discord's author cache and automatic reply ping cannot distinguish a chat
+// reply from a panel or link conversion. Only a same-channel chat record can.
+export async function resolvesReplyToBot(message: Message, botId: string, origins: MessageOriginStore | null, timeoutMs = 1500): Promise<boolean> {
+  const { guildId, channelId, reference } = message;
+  if (!guildId || !origins || !reference?.messageId || reference.channelId && reference.channelId !== channelId ||
+      reference.guildId && reference.guildId !== guildId) return false;
+  const targetId = reference.messageId;
+  const cached = message.channel.messages.cache?.get(targetId)?.author;
+  const replied = message.mentions.repliedUser;
+  if (cached && cached.id !== botId || replied && replied.id !== botId) return false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let expired = false;
   try {
-    return await Promise.race([ (async (): Promise<boolean> => {
-      // A known bot author still needs its origin: link fixes, narration and
-      // panels are bot messages but not chat to reply to.
-      const origin = await origins?.find(message.guildId!, message.channelId, message.reference!.messageId!).catch(() => null);
-      if (expired) return false;
-      if (origin) return origin.origin === "chat";
-      if (cached) return true;
-      if (!(typeof allowFetch === "function" ? await allowFetch() : allowFetch)) return false;
-      if (expired) return false;
-      const target = await message.channel.messages.fetch(message.reference!.messageId!);
-      return target?.guildId === message.guildId && target.channelId === message.channelId && target.author.id === botId;
-    })(), new Promise<boolean>((resolve) => { timer = setTimeout(() => { expired = true; resolve(false); }, timeoutMs); }) ]);
+    const origin = await Promise.race([origins.find(guildId, channelId, targetId),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); })]);
+    return origin?.origin === "chat" && origin.guildId === guildId && origin.channelId === channelId && origin.messageId === targetId;
   } catch { return false; }
   finally { if (timer) clearTimeout(timer); }
 }

@@ -210,8 +210,8 @@ describe("guarded conversation context", () => {
     const work = vi.fn(); fixture.port.work = work;
     fixture.port.prepareValidation = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 15_000));
     const context = await GuardedConversationContext.open(fixture.port, policy); work.mockClear();
-    const pending = context.sessions([{ user: { content: context.current.content, createdAt: 4000, sourceMessageId: "current" },
-      assistant: { content: "answer", createdAt: 4500, messageIds: ["delivered"] }, contextProvenance: context.provenance("answer") }]);
+    const pending = context.sessions([{ user: { content: "prior", createdAt: 2000, sourceMessageId: "prior" },
+      assistant: { content: "answer", createdAt: 2500, messageIds: ["delivered"] }, contextProvenance: context.provenance("answer") }]);
     await vi.advanceTimersByTimeAsync(15_000);
     await expect(pending).resolves.toBeDefined();
     expect(work).toHaveBeenCalledWith("sessions", "completed", 15_000);
@@ -222,8 +222,8 @@ describe("guarded conversation context", () => {
     const work = vi.fn(); fixture.port.work = work;
     fixture.port.prepareValidation = (): Promise<void> => new Promise(() => {});
     const context = await GuardedConversationContext.open(fixture.port, policy); work.mockClear();
-    const pending = context.sessions([{ user: { content: context.current.content, createdAt: 4000, sourceMessageId: "current" },
-      assistant: { content: "answer", createdAt: 4500, messageIds: ["delivered"] }, contextProvenance: context.provenance("answer") }]);
+    const pending = context.sessions([{ user: { content: "prior", createdAt: 2000, sourceMessageId: "prior" },
+      assistant: { content: "answer", createdAt: 2500, messageIds: ["delivered"] }, contextProvenance: context.provenance("answer") }]);
     const assertion = expect(pending).rejects.toBeInstanceOf(SocialOutputSuppressed);
     await vi.advanceTimersByTimeAsync(30_000); turn.abort(); await assertion;
     expect(work).toHaveBeenCalledExactlyOnceWith("sessions", "deadline", 30_000);

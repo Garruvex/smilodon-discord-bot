@@ -135,7 +135,7 @@ export async function runContinuityCase(input: ContinuityRunInput): Promise<Cont
     const delivered = async (question: ContinuityMessage, reply: ChatResponse, messageId: string, at: number): Promise<string> => {
       reply.characterDeliveryProof = [{ messageId, content: reply.text }];
       const proof = reply.contextLease ? reply.contextLease.provenance(reply.text) : reply.contextProvenance ?? null;
-      const event = eventOf({ lineId: null, messageId, speaker: "bot", authorId: continuityBotId, text: reply.text, bot: true, replyTo: question.messageId, timestampMs: at });
+      const event = eventOf({ lineId: null, messageId, speaker: "bot", authorId: continuityBotId, text: reply.text, bot: true, replyTo: reply.replyTargetMessageId ?? null, timestampMs: at });
       sources.set(messageId, { event, origin: "chat", sourceMessageId: question.messageId, provenance: proof });
       if (proof && reply.contextLease) await writer.recordReplyPart({ messageId, guildId: continuityGuildId, channelId: continuityChannelId, origin: "chat",
         sourceMessageId: question.messageId, createdAt: at, contextProvenance: proof }, reply.contextLease.graphInputs());
@@ -153,9 +153,10 @@ export async function runContinuityCase(input: ContinuityRunInput): Promise<Cont
     const final = expanded.final; now = final.timestampMs;
     sources.set(final.messageId, { event: eventOf(final), origin: "human", provenance: null });
     live.observe(continuityGuildId, continuityChannelId, eventOf(final));
+    const deliveredId = `14${final.messageId.slice(2)}`;
     const started = performance.now(); let response: ChatResponse | null = null; let failure: string | null = null;
     try {
-      response = await live.run(turn(final, final.interaction), (reply) => delivered(final, reply, `14${final.messageId.slice(2)}`, final.timestampMs + 500));
+      response = await live.run(turn(final, final.interaction), (reply) => delivered(final, reply, deliveredId, final.timestampMs + 500));
       await live.drain();
     } catch (error) { failure = error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : "unknown"; }
     const latencyMs = performance.now() - started;
@@ -167,7 +168,7 @@ export async function runContinuityCase(input: ContinuityRunInput): Promise<Cont
     const report = coverage as GuardedContextReport | null;
     return {
       caseId: item.id, variant, repeat: input.repeat, language: item.language, scenario: item.scenario, interaction: final.interaction, expected: item.labels.action,
-      action: text.trim() && response?.ambientAction !== "ignore" ? "reply" : "ignore", text, replyTargetMessageId: response?.replyTargetMessageId ?? null, targetMessageId: final.messageId,
+      action: text.trim() && response?.ambientAction !== "ignore" ? "reply" : "ignore", text, replyTargetMessageId: sources.get(deliveredId)?.event.replyToMessageId ?? null, targetMessageId: final.messageId,
       contextHasRequired: requiredText && seen !== null ? seen.includes(JSON.stringify(requiredText).slice(1, -1)) : null,
       anchorAdded: report?.anchor ?? 0, latencyMs, failure, request: captured, coverage: report,
     };

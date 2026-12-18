@@ -1,3 +1,4 @@
+import { discordMemoryMode } from "./discord-memory-mode.js";
 import type { Message } from "discord.js";
 import type { ChatConversationInput } from "../../../application/chat/chat-conversation-service.js";
 import { isAddressedInteraction, isExplicitInteraction, isOptionalInteraction, type ChatInteraction } from "../../../application/chat/chat-policy.js";
@@ -5,7 +6,6 @@ import type { ChatUser, ConversationEvent } from "../../../application/chat/chat
 import { characterSettings } from "../../../application/chat/character-settings.js";
 import { resolveParticipation } from "../../../application/chat/participation-policy.js";
 import type { ResolvedPersona } from "../../../application/chat/persona-source.js";
-import { resolveChannelMemoryMode } from "../../../application/memory/memory-channel-policy.js";
 import type { ChatActivityLimits } from "../../../application/chat/chat-scheduler.js";
 import type { GuildConfiguration } from "../../../config/guild-configuration.js";
 import type { GuildConfigurationProvider } from "../../../config/guild-configuration-provider.js";
@@ -48,13 +48,14 @@ export function buildChatTurnInput(environment: ChatTurnEnvironment, profile: Gu
     guildId, channelId, sourceMessageId: source.id, interaction,
     ...(parts.candidateId ? { candidateId: parts.candidateId } : {}),
     botUserId: parts.botUserId,
+    botNames: [profile.displayName, source.guild?.members.me?.nickname ?? source.guild?.members.me?.displayName ?? ""],
     currentEvent: parts.currentEvent ?? support.toMessageEvent(source),
     ...(parts.currentBurst ? { currentBurst: parts.currentBurst } : {}),
     canExecute: parts.canExecute,
     afterDecision: parts.afterDecision,
     activityLimits: withExchange(participation.limits),
     resolveActivityLimits: () => withExchange(resolveParticipation(live()?.chat.participation, channelId).limits),
-    resolveMemoryMode: () => resolveChannelMemoryMode(live()?.chat.channelMemoryModes ?? {}, channelId),
+    resolveMemoryMode: () => discordMemoryMode(live()?.chat.channelMemoryModes ?? {}, source),
     guardedContextPort: support.createContextPort(source, !human),
     guardedContextPolicy: { count: context.maxMessages, budget: context.budget, ...(human ? {} : { minReactors: profile.chat.reactionReplyMinReactors }) },
     ...(previewable ? { shadowMode: shadow, shouldDeliver: () => !resolveParticipation(live()?.chat.participation, channelId).shadowMode } : {}),

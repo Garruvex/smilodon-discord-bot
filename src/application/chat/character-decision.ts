@@ -1,3 +1,5 @@
+import { isRecipientCorrection, namedRecipient, type RecipientAliases } from "./conversation-target.js";
+export { isRecipientCorrection, namedRecipient, type RecipientAliases } from "./conversation-target.js";
 import { exchangeIdleMs } from "./exchange-window.js";
 import { promptMessageDetails, promptMessageGuide, promptMessageRecord } from "./prompt-message.js";
 import { z } from "zod";
@@ -95,14 +97,10 @@ export function decisionSourceFailure(result: CharacterDecision, events: readonl
 export function contextBoundaries(events: readonly ChannelHistoryMessage[], gapMs: number): readonly string[] {
   return ["earlier", ...events.filter((event, index) => !index || event.timestampMs - events[index - 1]!.timestampMs > gapMs || event.authorId !== events[index - 1]!.authorId).map((event) => event.messageId)];
 }
-export function isRecipientCorrection(text: string): boolean {
-  return /(?:not talking to you|talking to someone else|wasn.t asking you|not asking you|不是在[跟和]你說|沒[有]?在問你|不是(?:在)?問你|他の人に話して|あなたには聞いて)/iu.test(text);
-}
 export function closesExchange(text: string): boolean {
   return /^(?:lol|lmao|ok(?:ay)?|got it|that makes sense|thanks?|bye|good ?night|哈哈+|呵呵+|好[的喔哦]?|好的我知道了|嗯+|了解|收到|謝謝|晚安|掰掰|そう|了解|ありがとう|おやすみ)[\s.!！。~～😂🤣👍]*$/iu.test(text.trim()) ||
     isRecipientCorrection(text);
 }
-export interface RecipientAliases { alias: string; subjectIds: readonly string[] }
 export function groundedContextContinuation(events: readonly ChannelHistoryMessage[], current: ChannelHistoryMessage, botId: string, proposal: CharacterDecision, allowSocialClosing = false): boolean {
   if (!["bot", "continuing"].includes(proposal.addressing) || proposal.target !== current.messageId ||
       proposal.contribution.recipientId !== current.authorId || closesExchange(current.content) && (!allowSocialClosing || isRecipientCorrection(current.content)) ||
@@ -123,19 +121,6 @@ function unresolvedPersonalAddress(text: string): boolean {
   return /^(?:(?:那|所以|對了|可是|但是|欸|啊|阿|咦)[\s,，]*)?(?:你|妳|您)(?!們|们)/u.test(start) ||
     /^(?:(?:hey|so|well|but|and)[,\s]+)?(?:(?:(?:what|how|why|when|where)\s+)?(?:are|do|did|have|will|would|can|could|should|were)\s+)?you\b(?!\s+(?:all|guys|folks|both|two)\b)/iu.test(start) ||
     /^(?:あなた|君|きみ|お前)(?!たち|達)/u.test(start);
-}
-export function namedRecipient(text: string, events: readonly ChannelHistoryMessage[], aliases: readonly RecipientAliases[] = [], knownNamesOnly = false): string | null {
-  const names = new Map<string, Set<string>>();
-  for (const entry of [...events.map((event) => ({ alias: event.authorDisplayName, subjectIds: [event.authorId] })), ...aliases]) {
-    const name = entry.alias.trim().toLocaleLowerCase(); if (!name) continue;
-    const ids = names.get(name) ?? new Set<string>(); entry.subjectIds.forEach((id) => ids.add(id)); names.set(name, ids);
-  }
-  const lower = text.trim().toLocaleLowerCase();
-  for (const [name, ids] of [...names].sort((a, b) => b[0].length - a[0].length)) {
-    if (lower.startsWith(name) && /^(?:[,，、:：]|(?:你|您)|\s+(?:did|do|are|can|could|would|will|have|what|how|why|你|您))/iu.test(lower.slice(name.length)))
-      return ids.size === 1 ? [...ids][0]! : "unclear";
-  }
-  return !knownNamesOnly && /^[\p{L}\p{N}_-]{1,32}\s*[,，、:：]\s*\S/u.test(text.trim()) ? "unclear" : null;
 }
 // Reconstruct from confirmed delivered replies only. A source human message
 // authorizes its first reply window; duplicate/extra bot output cannot renew it.
