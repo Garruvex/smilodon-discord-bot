@@ -18,10 +18,16 @@ const closingParticles = /^[的啦啊呀喔哦欸耶嘛呢吧了齁吼~～\p{Ext
 
 // A question word can follow its topic as well as precede it.
 function asksAboutTopic(value: string): boolean {
-  return /^(?:[你妳您]|怎|哪|誰|幾)|怎麼|怎樣|什麼|如何|是否|多少|哪裡|在哪|幾點|為何/u.test(value);
+  return /^(?:[你妳您]|怎|哪|誰|幾)|怎麼|怎樣|什麼|如何|是否|多少|哪裡|在哪|幾點|為何|([\p{Script=Han}])(?:不|沒)\1/u.test(value);
 }
 
-function dismissesRecipient(clause: string, botId?: string): boolean {
+// A named addressee takes precedence over a question about their opinion.
+function asksAnotherPerson(value: string, names: readonly string[]): boolean {
+  return /^(?:他|她|別人|其他人|大家)/u.test(value) ||
+    names.some((name) => value.toLowerCase().startsWith(name) && containsBotName(value, name));
+}
+
+function dismissesRecipient(clause: string, botId: string | undefined, names: readonly string[]): boolean {
   if (/(?:不是|並非|沒有)(?:要|叫|說|讓)[你妳您]|(?:不是|並非)沒(?:有)?(?:在)?問[你妳您]|翻譯|怎麼翻/u.test(clause)) return false;
   if (stopInterruption.test(clause)) return true;
   const denial = deniedAddressee.exec(clause);
@@ -34,13 +40,11 @@ function dismissesRecipient(clause: string, botId?: string): boolean {
   const tag = /^<@(\d+)>/u.exec(redirect);
   if (tag) return botId !== undefined && tag[1] !== botId;
   if (redirect === rest) return false;
-  // A second, explicit asking clause can redirect without a Discord tag.
-  // Use the contrast itself, without resolving its object to a person.
-  if (/^(?:他|她|別人|其他人|大家)/u.test(redirect)) return true;
+  if (asksAnotherPerson(redirect, names)) return true;
   return !rest.startsWith("問") && /^\p{L}/u.test(redirect) && !asksAboutTopic(redirect);
 }
 
-export function isRecipientCorrection(text: string, botId?: string): boolean {
+export function isRecipientCorrection(text: string, botId?: string, names: readonly string[] = []): boolean {
   // Read the last explicit change of intent. A renewed request supersedes
   // an earlier dismissal, while an ordinary trailing remark does not.
   // Normalize nickname mentions before splitting on exclamation marks.
@@ -53,10 +57,10 @@ export function isRecipientCorrection(text: string, botId?: string): boolean {
     if (resumed) {
       const tag = /^<@(\d+)>/u.exec(resumed);
       if (tag && (botId === undefined || tag[1] === botId)) return false;
-      if (!/^(?:他|她|別人|其他人|大家|<@)/u.test(resumed) && asksAboutTopic(resumed)) return false;
+      if (!tag && !asksAnotherPerson(resumed, names) && asksAboutTopic(resumed)) return false;
     }
     if (recipientObjection.test(raw)) return true;
-    if (dismissesRecipient(clause, botId)) return true;
+    if (dismissesRecipient(clause, botId, names)) return true;
   }
   return false;
 }
@@ -84,11 +88,30 @@ const publicInvitation = /(?:^|[，,。.!！?？；;\n])\s*(?:(?:大家|各位|�
 
 // Only read events already admitted to this turn. An incoming tag binds the
 // recipient's response too. Interleaved messages by bystanders do not reset it.
+// A matching word alone may be a pronoun, verb or topic. Require a
+// possessive, a named speaker or a recipient in an answer reference.
+function referencesPerson(speech: string, name: string): boolean {
+  if (name.length < 2 || !containsBotName(speech, name)) return false;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const pattern = new RegExp(escaped, "giu");
+  for (const match of speech.matchAll(pattern)) {
+    const before = speech.slice(0, match.index);
+    const after = speech.slice(match.index + match[0].length);
+    if (/(?:給|告訴|回覆|回答|跟|對)$/u.test(before) || /^(?:剛剛|剛才|之前)?(?:問|說|提到|的問題|的回答)/u.test(after)) return true;
+    if (/[\p{L}\p{N}_]$/u.test(before) || /^[\p{L}\p{N}_]/u.test(after)) continue;
+    if (/^['’]s\b/iu.test(after) || /^\s+(?:asked|said|requested|mentioned)\b/iu.test(after)) return true;
+    if (/^\p{Lu}/u.test(match[0]) && /\b(?:gave|told|showed|offered|sent|recommended to|suggested to|explained to|answered|for|to)\s+$/iu.test(before)) return true;
+  }
+  return false;
+}
+
 export function conversationTarget(current: Event, events: readonly Event[], settings: TargetSettings): {
   silent: boolean; include: (event: Event) => boolean; allowSession: boolean; preferredPair: readonly string[];
 } {
   const { botId, names, interaction } = settings;
   const history = events.filter((event) => event.timestampMs < current.timestampMs).sort((a, b) => a.timestampMs - b.timestampMs);
+  const participants = [...new Set(history.filter((event) => event.authorId !== botId)
+    .map((event) => event.authorDisplayName.replace(/\s+/gu, "").toLowerCase()).filter(Boolean))];
   const byId = new Map(history.map((event) => [event.messageId, event]));
   const author = current.authorId;
   const tags = mentions(current);
@@ -112,14 +135,14 @@ export function conversationTarget(current: Event, events: readonly Event[], set
     if (event.authorId === botId) continue;
     const ids = recipient(event);
     if (event.authorId === author) {
-      if (isRecipientCorrection(event.content, botId)) { rejected = true; boundary = event.timestampMs; }
+      if (isRecipientCorrection(event.content, botId, participants)) { rejected = true; boundary = event.timestampMs; }
       else if (ids.includes(botId)) { humanExchange = false; rejected = false; }
       else if (ids.some((id) => id !== author)) { humanExchange = true; boundary = event.timestampMs; }
     } else if (ids.includes(author)) { humanExchange = true; boundary = event.timestampMs; }
   }
   const addressed = recipient(current);
   const open = publicInvitation.test(unquotedSpeech(current.content));
-  const correction = isRecipientCorrection(current.content, botId);
+  const correction = isRecipientCorrection(current.content, botId, participants);
   const thirdPerson = names.some((name) => containsBotName(current.content, name)) && !namedBot(current);
   const elsewhere = addressed.some((id) => id !== botId && id !== author);
   const humanReaction = settings.allowHumanReaction && elsewhere &&
@@ -142,7 +165,7 @@ export function conversationTarget(current: Event, events: readonly Event[], set
   if (answers.length && !subjects.size) {
     for (const event of [...history, current]) {
       const name = event.authorDisplayName.trim();
-      if (name.length >= 2 && containsBotName(speech, name)) namedIds.add(event.authorId);
+      if (referencesPerson(speech, name)) namedIds.add(event.authorId);
     }
   }
   const namedAnswer = namedIds.size === 1
@@ -155,7 +178,7 @@ export function conversationTarget(current: Event, events: readonly Event[], set
     if (event.messageId === current.messageId) return true;
     if (event.timestampMs <= boundary || event.timestampMs > current.timestampMs || current.replyToMessageId) return false;
     const human = event.authorId === botId ? byId.get(event.replyToMessageId ?? "") : event;
-    if (!human || human.timestampMs <= boundary || isRecipientCorrection(human.content, botId)) return false;
+    if (!human || human.timestampMs <= boundary || isRecipientCorrection(human.content, botId, participants)) return false;
     const ids = recipient(human);
     if (ids.length && !ids.includes(botId) && !ids.includes(human.authorId)) return false;
     if (humanReaction) return human.authorId === author;
