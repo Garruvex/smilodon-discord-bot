@@ -16,6 +16,11 @@ const stopInterruption = /(?:別|不要|不用)(?:再|一直)?插(?:嘴|話)/u;
 const deniedAddressee = /(?:沒(?:有)?|不是)(?:在)?問[你妳您]/u;
 const closingParticles = /^[的啦啊呀喔哦欸耶嘛呢吧了齁吼~～\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]*/u;
 
+// A question word can follow its topic as well as precede it.
+function asksAboutTopic(value: string): boolean {
+  return /^(?:[你妳您]|怎|哪|誰|幾)|怎麼|怎樣|什麼|如何|是否|多少|哪裡|在哪|幾點|為何/u.test(value);
+}
+
 function dismissesRecipient(clause: string, botId?: string): boolean {
   if (/(?:不是|並非|沒有)(?:要|叫|說|讓)[你妳您]|(?:不是|並非)沒(?:有)?(?:在)?問[你妳您]|翻譯|怎麼翻/u.test(clause)) return false;
   if (stopInterruption.test(clause)) return true;
@@ -32,7 +37,7 @@ function dismissesRecipient(clause: string, botId?: string): boolean {
   // A second, explicit asking clause can redirect without a Discord tag.
   // Use the contrast itself, without resolving its object to a person.
   if (/^(?:他|她|別人|其他人|大家)/u.test(redirect)) return true;
-  return !rest.startsWith("問") && /^\p{L}/u.test(redirect) && !/^(?:[你妳您]|怎|什麼|為什麼|哪|誰|如何|是否|幾|多少)/u.test(redirect);
+  return !rest.startsWith("問") && /^\p{L}/u.test(redirect) && !asksAboutTopic(redirect);
 }
 
 export function isRecipientCorrection(text: string, botId?: string): boolean {
@@ -43,6 +48,13 @@ export function isRecipientCorrection(text: string, botId?: string): boolean {
   for (const raw of clauses.reverse()) {
     const clause = raw.replace(/\s+/gu, "");
     if (/(?:現在|這次|接下來)我?(?:是|想|要|來)?(?:請)?問你|(?:現在|這次)換你/u.test(clause)) return false;
+    // A comma can separate the denial from the actual question or addressee.
+    const resumed = /^我?是?(?:在|要|想)?問(.+)$/u.exec(clause)?.[1];
+    if (resumed) {
+      const tag = /^<@(\d+)>/u.exec(resumed);
+      if (tag && (botId === undefined || tag[1] === botId)) return false;
+      if (!/^(?:他|她|別人|其他人|大家|<@)/u.test(resumed) && asksAboutTopic(resumed)) return false;
+    }
     if (recipientObjection.test(raw)) return true;
     if (dismissesRecipient(clause, botId)) return true;
   }
@@ -123,11 +135,19 @@ export function conversationTarget(current: Event, events: readonly Event[], set
   const referring = followUpShaped(current.content) || /(?:剛剛|剛才|之前).{0,12}(?:你|他)|你(?:剛剛|剛才|之前)|\byou (?:said|told|answered)\b/iu.test(current.content);
   const answers = referring ? history.filter((event) => event.authorId === botId && event.replyToMessageId && byId.has(event.replyToMessageId)) : [];
   const ownAnswer = answers.findLast((event) => byId.get(event.replyToMessageId!)?.authorId === author);
-  const namedAnswer = answers.findLast((event) => {
-    const asker = byId.get(event.replyToMessageId!)!;
-    const name = asker.authorDisplayName.trim().toLowerCase();
-    return asker.authorId !== author && name.length >= 2 && current.content.toLowerCase().includes(name);
-  });
+  // Only a distinct speaker named in unquoted speech can displace the
+  // requester's own exchange. Reuse the script-aware name boundaries.
+  const speech = unquotedSpeech(current.content).replace(/<@!?\d+>/gu, " ");
+  const namedIds = new Set<string>();
+  if (answers.length && !subjects.size) {
+    for (const event of [...history, current]) {
+      const name = event.authorDisplayName.trim();
+      if (name.length >= 2 && containsBotName(speech, name)) namedIds.add(event.authorId);
+    }
+  }
+  const namedAnswer = namedIds.size === 1
+    ? answers.findLast((event) => namedIds.has(byId.get(event.replyToMessageId!)!.authorId))
+    : undefined;
   const selectedAnswer = namedAnswer ?? ownAnswer ??
     answers.findLast((event) => relevant(byId.get(event.replyToMessageId!)!) || relevant(event)) ?? answers.at(-1);
   const answered = new Set(history.filter((event) => event.authorId === botId).map((event) => event.replyToMessageId));
