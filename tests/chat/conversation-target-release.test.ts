@@ -38,7 +38,10 @@ describe("follow-up history across interleaved conversations", () => {
   it.each([
     ["Bob", "Can you also explain the second hike you gave me?", hikes],
     ["Al", "Can you also explain the second hike you gave me?", hikes],
+    ["Me", "Can you also explain the second hike you gave me?", hikes],
+    ["Will", "Will you explain the second hike you recommended to me?", hikes],
     ["Al", "Can you explain the second dessert you gave Al?", desserts],
+    ["Will", "Can you explain the second dessert you gave Will?", desserts],
   ] as const)("with %s in the channel: %s", async (name, question, expected) => {
     const lease = await followUp(name, question);
     expect.soft(lease.history.map((event) => event.content)).toEqual(expected);
