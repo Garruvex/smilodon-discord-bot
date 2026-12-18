@@ -120,10 +120,10 @@ describe("Discord context guard", () => {
     for (let index = 0; index < 20; index++) expect(await context.validate()).toBe(true);
     expect(fetchMember).toHaveBeenCalledTimes(2);
   });
-  it("recognises an open exchange after an optional reply sent without a Discord reply link", async () => {
+  it("recognises an open exchange after a real Discord reply", async () => {
     const { support, current, old, profile, messages, origins } = fixture(true);
     const prior = await GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
-    const bot = { ...old, id: "answer", content: "sure", createdTimestamp: current.createdTimestamp + 50, author: { ...old.author, id: "bot", bot: true }, reference: null } as Message;
+    const bot = { ...old, id: "answer", content: "sure", createdTimestamp: current.createdTimestamp + 50, author: { ...old.author, id: "bot", bot: true }, reference: { messageId: current.id } } as Message;
     messages.set(bot.id, bot);
     await origins.record({ guildId: profile.guildId, channelId: "channel", messageId: bot.id, origin: "chat", sourceMessageId: current.id,
       contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp }, prior.graphInputs());
@@ -175,7 +175,7 @@ describe("Discord context guard", () => {
     const optedOut = await GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
     expect(optedOut.history.map((event) => event.messageId)).not.toContain("derived");
   });
-  it("links an optional bot reply sent without a Discord reference to the message it answered", async () => {
+  it("does not infer a reply from a channel post with an origin record", async () => {
     const { support, current, old, profile, messages, origins } = fixture(true);
     const prior = await GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
     const bot = { ...old, id: "joined", content: "same here", createdTimestamp: 2000, author: { ...old.author, id: "bot", bot: true }, reference: null } as Message;
@@ -183,7 +183,7 @@ describe("Discord context guard", () => {
     await origins.record({ guildId: profile.guildId, channelId: "channel", messageId: bot.id, origin: "chat", sourceMessageId: old.id,
       contextProvenance: prior.provenance(bot.content), createdAt: bot.createdTimestamp }, prior.graphInputs());
     const next = await GuardedConversationContext.open(support.createContextPort(current), { count: 40, budget: 12000, burstIds: [] });
-    expect(next.history.find((event) => event.messageId === "joined")).toMatchObject({ replyToMessageId: "old", replyToAuthorId: "bob" });
+    expect(next.history.find((event) => event.messageId === "joined")).toMatchObject({ replyToMessageId: null, replyToAuthorId: null });
   });
   it.each([false, true])("uses cached channel membership without REST lookups when role exclusions are absent, warm message cache=%s", async (warm) => {
     const { support, current, fetchMember } = fixture(warm);

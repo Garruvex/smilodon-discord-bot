@@ -112,7 +112,7 @@ function canReadBackground(profile: GuildConfiguration, channelId: string): bool
     (profile.chat.contextScanChannelIds.includes(channelId) || profile.chat.contextDailyChannelIds.includes(channelId));
 }
 
-function isInteraction(purpose: ChatPurpose): purpose is ChatInteraction {
+export function isInteraction(purpose: ChatPurpose): purpose is ChatInteraction {
   return (chatInteractions as readonly string[]).includes(purpose);
 }
 

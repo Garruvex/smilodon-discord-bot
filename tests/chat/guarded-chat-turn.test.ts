@@ -1,3 +1,4 @@
+import { conversationTarget } from "../../src/application/chat/conversation-target.js";
 import type { ExampleExchangeSelector } from "../../src/application/chat/example-exchange-selector.js";
 import { chatInteractions, isExplicitInteraction, isOptionalInteraction } from "../../src/application/chat/chat-policy.js";
 import type { PersonaLoreSelector } from "../../src/application/chat/persona-lore-selector.js";
@@ -81,6 +82,86 @@ async function setup(now = 5000, originalAuthor = "alice", _unused = false, nati
 }
 
 describe("guarded turn acceptance", () => {
+  it("prefers the original speaker's exchange over a more recent answer to a bystander", () => {
+    const history = [guardedEvent("q", 100, "<@999> 推薦幾家餐廳", "111"),
+      guardedEvent("answer", 200, "甲、乙、丙", "999", { replyToMessageId: "q" }),
+      guardedEvent("aside", 300, "<@999> 明天天氣如何", "222"),
+      guardedEvent("weather", 400, "多雲", "999", { replyToMessageId: "aside" })];
+    const settings = { botId: "999", names: ["墨鈴"], interaction: "implicit_followup" as const };
+    const next = conversationTarget(guardedEvent("now", 500, "第二家在哪？", "111"), history, settings);
+    expect(history.filter(next.include).map((event) => event.messageId)).toEqual(["q", "answer"]);
+    const named = conversationTarget(guardedEvent("now", 500, "墨鈴，<@222> 剛才問了什麼？", "111"), history,
+      { ...settings, interaction: "name_address" });
+    expect(named.silent).toBe(false);
+    expect(history.filter(named.include).map((event) => event.messageId)).toEqual(["aside", "weather"]);
+  });
+  it.each([
+    ["bob", "<@111> <@222> 我好像走錯展館了", "你要去陶藝館嗎"],
+    ["111", "https://example.org/pattern", "<@222> 你的紙樣可以印了"],
+    ["111", "限印 8 張 <@222>", "不夠分"],
+    ["111", "<@222> https://example.org/garden", "我帶了兩盆薄荷你要移植嗎"],
+    ["bob", "展覽開始了", "小麥你的墨鈴又在畫地圖了"],
+    ["111", "展覽開始了", "干你啥事啦"],
+    ["111", "干你啥事啦", "你有注意我 Tag 的是誰嗎"],
+    ["111", "別插嘴", "後來有開花嗎"],
+  ])("stays out before recall or generation after %s says %s", async (speaker, previous, text) => {
+    const { service, fixture, input, reply, decision, engine, state } = await setup();
+    fixture.port.actorId = "111";
+    fixture.add(guardedEvent("tag", 2500, previous, speaker));
+    fixture.add(guardedEvent("comment", 2800, "這張配色很好看", speaker));
+    fixture.add(guardedEvent("aside", 3000, "我去整理書架", "333"));
+    fixture.add(guardedEvent("current", 4000, text, "111"));
+    const recall = vi.spyOn(engine, "recall"); const commit = vi.spyOn(state, "commitSuccessfulExchange");
+    const send = vi.fn();
+    await service.run({ ...input, interaction: "group_conversation", botNames: ["墨鈴"], currentUser: { ...input.currentUser, id: "111" } }, send);
+    for (const call of [send, recall, commit, reply, decision.generateCharacterData]) expect(call).not.toHaveBeenCalled();
+  });
+  it("uses the authorized mentioned subject without changing the speaker or retrieving unrelated chatter", async () => {
+    const { service, fixture, input, reply, engine } = await setup();
+    fixture.actors.set("222", { id: "222", displayName: "B", kind: "human", roleNames: [] });
+    fixture.add(guardedEvent("side", 3100, "UNRELATED", "333"));
+    fixture.add(guardedEvent("current", 4000, "<@999> 你記得 <@222> 的計畫嗎"));
+    const recall = vi.spyOn(engine, "recall");
+    const result = await service.run({ ...input, botUserId: "999" }, (response) => Promise.resolve(response.text));
+    expect(result.replyTargetMessageId).toBe("current");
+    expect(recall.mock.calls[0]![0]).toMatchObject({ userId: "alice", subjectIds: ["alice", "222"] });
+    const request = reply.mock.calls[0]![0];
+    expect(request.currentUser.id).toBe("alice");
+    expect(request.mentionedUsers.map((actor) => actor.id)).toEqual(["222"]);
+    expect(request.channelHistory).toEqual([]);
+    expect(request.contextLease?.retrievalHistory).toEqual([]);
+  });
+  it("allows an open invitation after human chat without creating a personal session", async () => {
+    const { service, fixture, input, state, decision, reply } = await setup();
+    fixture.add(guardedEvent("tag", 3000, "<@222> 過來看"));
+    fixture.add(guardedEvent("current", 4000, "大家想一起賞花嗎？"));
+    decision.generateCharacterData.mockResolvedValue(contextualProposal({ relationship: "group", intent: "contribute",
+      referent: "self_contained", linkKey: null, recipientEvidence: ["current"] }));
+    const commit = vi.spyOn(state, "commitSuccessfulExchange");
+    const send = vi.fn((response: ChatResponse) => Promise.resolve(response.text));
+    const result = await service.run({ ...input, interaction: "group_conversation" }, send);
+    expect(send).toHaveBeenCalledOnce();
+    expect(result.replyTargetMessageId).toBeUndefined();
+    expect(reply.mock.calls[0]![0].channelHistory).toEqual([]);
+    expect(commit).not.toHaveBeenCalled();
+  });
+  it("does not let a mistaken bot reply take over a human exchange", async () => {
+    const { service, fixture, input, decision, reply } = await setup();
+    fixture.sources.get("question")!.event.content = "<@222> 我有兩張展覽票";
+    fixture.add(guardedEvent("current", 4000, "你想去看嗎？"));
+    await service.run({ ...input, interaction: "implicit_followup" }, vi.fn());
+    expect(decision.generateCharacterData).not.toHaveBeenCalled();
+    expect(reply).not.toHaveBeenCalled();
+  });
+  it("keeps a real exchange across an interleaved aside and targets the follow-up", async () => {
+    const { service, fixture, input, reply, decision } = await setup();
+    fixture.add(guardedEvent("aside", 3000, "<@444> OTHER_TOPIC", "333"));
+    fixture.add(guardedEvent("current", 4000, "那全油門呢？"));
+    decision.generateCharacterData.mockResolvedValue(contextualProposal({ recipientEvidence: ["question", "answer", "current"] }));
+    const result = await service.run({ ...input, interaction: "implicit_followup" }, (response) => Promise.resolve(response.text));
+    expect(result.replyTargetMessageId).toBe("current");
+    expect(reply.mock.calls[0]![0].channelHistory.map((event) => event.messageId)).toEqual(["question", "answer"]);
+  });
   it("reassembles evidence edited during recall before any generation or tool effect", async () => {
     const { service, input, reply, fixture, engine } = await setup();
     let changed = false; let recalls = 0;
@@ -543,7 +624,10 @@ describe("guarded turn acceptance", () => {
     decision.generateCharacterData.mockResolvedValue(contextualProposal({ linkKey: "reference_1", recipientEvidence: ["question", "answer", "current"] }));
     const result = await service.run({ ...input, interaction: "group_conversation" }, (response) => Promise.resolve(response.text));
     expect(reply).toHaveBeenCalledTimes(scenario === "ordinary_clause" ? 1 : 0);
-    if (scenario === "known_recipient") expect(result.conversationDecision?.decision.reasonCode).toBe("addressed_elsewhere");
+    if (scenario === "known_recipient") {
+      expect(result.ambientAction).toBe("ignore");
+      expect(decision.generateCharacterData).not.toHaveBeenCalled();
+    }
   });
   it("suppresses generation for an unresolved referent after reading authorized context", async () => {
     const { service, fixture, input, reply, decision, records } = await setup(5000, "alice", true);

@@ -46,6 +46,7 @@ export interface ChatConversationInput
   // produced it. Omitted/null for turns with no single originating message
   // (e.g. dropped-exchange consolidation, which spans several).
   sourceMessageId?: string | null;
+  botNames?: readonly string[];
   channelHistoryEnabled?: boolean;
   canExecute?: () => Promise<boolean>;
   activityLimits?: ChatActivityLimits;

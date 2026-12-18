@@ -1,3 +1,4 @@
+import { discordMemoryMode } from "./discord-memory-mode.js";
 import type { Message } from "discord.js";
 import { chatDeliveryText } from "../../../application/i18n/chat-delivery.js";
 import type { Logger } from "pino";
@@ -15,7 +16,7 @@ import type { ApplicationConfiguration } from "../../../config/configuration.js"
 import type { GuildConfigurationProvider } from "../../../config/guild-configuration-provider.js";
 import { addressesBotName } from "../../../domain/chat/name-mention.js";
 import type { MessageReactionWatchStore } from "../../../application/chat/message-reaction-watch.js";
-import { ChatTurnSupport } from "./chat-turn-support.js";
+import { ChatTurnSupport, claimChatSource } from "./chat-turn-support.js";
 import type { IsGameChannel } from "./game-channel-guard.js";
 import { buildChatTurnInput, type ChatTurnEnvironment } from "./chat-turn-request.js";
 
@@ -76,8 +77,9 @@ export class AmbientChatBehavior implements BotBehavior<BehaviorEvent.MessageCre
   }
 
   public async execute(message: Message, interaction: "name_address" | "implicit_followup" | "group_conversation" = "name_address", burst: readonly Message[] = [], candidateId?: string): Promise<BehaviorResult> {
-    if (interaction === "name_address" && message.guildId) this.conversation?.cancelOptionalOpportunity?.(message.guildId, message.channelId, "addressed_request");
     if (!message.inGuild() || !this.conversation) return BehaviorResult.Continue;
+    if (!claimChatSource(this.conversation, message)) return BehaviorResult.StopPropagation;
+    if (interaction === "name_address") this.conversation.cancelOptionalOpportunity?.(message.guildId, message.channelId, "addressed_request");
     const profile = this.profiles.find(message.guildId);
     if (!profile) return BehaviorResult.Continue;
     if (!await this.turnSupport.isEligible(message, interaction)) return BehaviorResult.Continue;
@@ -106,18 +108,20 @@ export class AmbientChatBehavior implements BotBehavior<BehaviorEvent.MessageCre
             { guildId: message.guildId, sourceMessageId: message.id }, reserve);
         },
       }), async (deliveredResponse) => {
-        const target = deliveredResponse.replyTargetMessageId && deliveredResponse.replyTargetMessageId !== message.id
-          ? await message.channel.messages.fetch(deliveredResponse.replyTargetMessageId).catch(() => null) : message;
-        if (!target || !await this.turnSupport.isEligible(target, interaction)) throw new SocialOutputSuppressed();
+        const directed = deliveredResponse.conversationDecision
+          ? deliveredResponse.conversationDecision.decision.recipientIds.length > 0
+          : interaction !== "group_conversation" || !!deliveredResponse.replyTargetMessageId;
+        if (deliveredResponse.replyTargetMessageId && deliveredResponse.replyTargetMessageId !== message.id ||
+            !await this.turnSupport.isEligible(message, interaction)) throw new SocialOutputSuppressed();
         const emptyFallbackContent = deliveredResponse.generatedImages.length > 0
           ? "Here you go!"
           : "I ran out of words. Very premium of me.";
-        const { deliveredText, firstMessageId } = await this.turnSupport.deliverChatResponse({
+        const { deliveredText, firstMessageId, firstReferenceId } = await this.turnSupport.deliverChatResponse({
           contextProvenance: deliveredResponse.contextProvenance ?? null,
           ...(deliveredResponse.contextLease ? { contextLease: deliveredResponse.contextLease } : {}),
-          sourceMessage: target, purpose: interaction, origin: deliveredResponse.outputOrigin ?? "chat",
+          sourceMessage: message, purpose: interaction, directed, origin: deliveredResponse.outputOrigin ?? "chat",
           sender: {
-            first: (payload) => interaction !== "name_address" && target.id === message.id ? message.channel.send({ nonce: payload.nonce, enforceNonce: payload.enforceNonce, content: payload.content, files: [...payload.files], allowedMentions: { parse: [] } }) : target.reply({
+            first: (payload) => !directed ? message.channel.send({ nonce: payload.nonce, enforceNonce: payload.enforceNonce, content: payload.content, files: [...payload.files], allowedMentions: { parse: [] } }) : message.reply({
               nonce: payload.nonce, enforceNonce: payload.enforceNonce,
               content: payload.content,
               files: [...payload.files],
@@ -142,11 +146,11 @@ export class AmbientChatBehavior implements BotBehavior<BehaviorEvent.MessageCre
         });
         textDelivered = true;
         const botId = this.clientUserId();
-        if (deliveredResponse.outputOrigin !== "tool" && botId && profile.chat.channelMemoryModes[message.channelId] !== "disabled")
+        if (deliveredResponse.outputOrigin !== "tool" && botId && discordMemoryMode(profile.chat.channelMemoryModes, message) !== "disabled")
           this.conversation!.observe(message.guildId, message.channelId, {
             messageId: firstMessageId, timestampMs: Date.now(), authorId: botId, authorDisplayName: profile.displayName,
             content: deliveredText, imageCount: deliveredResponse.generatedImages.length,
-            replyToMessageId: target.id, replyToAuthorId: target.author.id,
+            ...(directed && firstReferenceId === message.id ? { replyToMessageId: message.id, replyToAuthorId: message.author.id } : {}),
           });
         if (deliveredResponse.outputOrigin !== "tool" && this.profiles.find(message.guildId)?.features.reactionReplies &&
             this.messageReactionWatchStore && await this.turnSupport.isEligible(message, interaction)) {

@@ -217,7 +217,7 @@ export class CharacterRuntime {
       embedding: null, embeddingModel: null, expiresAt: null, now: turn.now, sourceMessageId: null,
       assertedByUserId: null, structuredValue: { personaHash: personaFingerprint(turn.request) }, sourceChannelId: null,
       ...(isGuardedContext(turn.request.contextLease) || turn.backgroundContext ? { sourceContext: turn.backgroundContext ?? turn.request.contextLease!, audience: "channel", channelId: turn.request.channelId,
-        isolationChannelId: resolveChannelMemoryMode(this.profile(turn).chat.channelMemoryModes, turn.request.channelId) === "isolated" ? turn.request.channelId : null } : {}) };
+        isolationChannelId: (turn.request.channelMode ?? resolveChannelMemoryMode(this.profile(turn).chat.channelMemoryModes, turn.request.channelId)) === "isolated" ? turn.request.channelId : null } : {}) };
   }
   private ready(turn: CharacterTurn, id: CharacterModuleId): boolean {
     const profile = this.profiles.find(turn.request.guildId);
@@ -278,6 +278,7 @@ export class CharacterRuntime {
     if (request.botUserId) this.botIds.add(request.botUserId);
     const profile = this.profiles.find(request.guildId); if (!profile) return null;
     const settings = characterSettings(profile); const capabilities = this.capabilities(profile, request.channelId);
+    if (request.channelMode === "disabled") { capabilities.context = false; capabilities.excluded = true; }
     request = { ...request, characterGuardEnabled: settings.enabled && !capabilities.excluded };
     const fingerprint = this.fingerprint(profile, request.channelId);
     const privacyVersion = this.privacyVersions.get(request.guildId) ?? 0;

@@ -42,6 +42,19 @@ function fixture(): { profile: GuildConfiguration; records: Map<string, MessageO
 }
 
 describe("social eligibility boundary", () => {
+  it("inherits a disabled parent only for threads and honors explicit thread overrides", async () => {
+    const { profile, policy, message } = fixture();
+    const thread = message("event");
+    Object.assign(thread.channel, { isThread: () => true, parentId: "parent" });
+    profile.chat.channelMemoryModes = { parent: "disabled" };
+    expect(policy.contextRetention(thread)).toBe("none");
+    expect(policy.canPersistContext(thread)).toBe(false);
+    expect(await policy.check(thread, "observation")).toMatchObject({ eligible: false, reason: "memory_disabled" });
+    profile.chat.channelMemoryModes = { parent: "disabled", channel: "session_only" };
+    expect(policy.contextRetention(thread)).toBe("session");
+    profile.chat.channelMemoryModes = { parent: "disabled", channel: "shared" };
+    expect(policy.canPersistContext(thread)).toBe(true);
+  });
   it("reads authorized channel context from people without chat roles, while trigger grants remain separate", async () => {
     const { profile, policy, message } = fixture();
     policy.bindGuardedForgetPolicy(() => Promise.resolve(false));
@@ -113,7 +126,7 @@ describe("social eligibility boundary", () => {
     records.set("chat", { messageId: "chat", guildId: profile.guildId, channelId: "channel", origin: "chat", sourceMessageId: null, createdAt: 1 });
     expect((await policy.check(toBot(message("answer", false, "chat")))).eligible).toBe(true);
     message("legacy", true);
-    expect((await policy.check(toBot(message("old", false, "legacy")))).eligible).toBe(true);
+    expect((await policy.check(toBot(message("old", false, "legacy")))).eligible).toBe(false);
     expect((await policy.check(message("second", false, "first"))).eligible).toBe(true);
     expect((await policy.check(message("new"))).eligible).toBe(true);
     expect((await policy.check(message("utility", true))).eligible).toBe(false);

@@ -7,23 +7,12 @@ function source(fetch: ReturnType<typeof vi.fn>): Message {
   return { guildId: "guild", channelId: "channel", reference: { messageId: "target", channelId: "channel" }, mentions: {}, channel: { messages: { cache: new Map(), fetch } } } as unknown as Message;
 }
 describe("bounded direct reply resolution", () => {
-  it("does not start a target fetch when lazy authorization completes after the routing deadline", async () => {
-    vi.useFakeTimers(); let release!: (allowed: boolean) => void;
-    const fetch = vi.fn();
-    const result = resolvesReplyToBot(source(fetch), "bot", null, 50, () => new Promise((resolve) => { release = resolve; }));
-    await vi.advanceTimersByTimeAsync(50); expect(await result).toBe(false);
-    release(true); await Promise.resolve(); await Promise.resolve(); expect(fetch).not.toHaveBeenCalled();
-  });
-  it("resolves exactly one same-channel target without forwarding its content", async () => {
-    const fetch = vi.fn().mockResolvedValue({ guildId: "guild", channelId: "channel", author: { id: "bot" }, content: "PRIVATE", reference: { messageId: "ancestor" } });
-    expect(await resolvesReplyToBot(source(fetch), "bot", null)).toBe(true);
-    expect(fetch).toHaveBeenCalledExactlyOnceWith("target");
-  });
-  it("fails closed on disabled fetch, cross-channel envelopes and fetch failure", async () => {
-    const fetch = vi.fn().mockResolvedValue({ guildId: "guild", channelId: "other", author: { id: "bot" } });
-    expect(await resolvesReplyToBot(source(fetch), "bot", null, 1500, false)).toBe(false); expect(fetch).not.toHaveBeenCalled();
+  it("does not infer chat from an uncached bot author or a failed lookup", async () => {
+    const fetch = vi.fn().mockResolvedValue({ guildId: "guild", channelId: "channel", author: { id: "bot" } });
+    const store: MessageOriginStore = { find: vi.fn().mockRejectedValue(new Error("unavailable")), record: vi.fn(), forgetCitingMessages: vi.fn() };
     expect(await resolvesReplyToBot(source(fetch), "bot", null)).toBe(false);
-    fetch.mockRejectedValue(new Error("unavailable")); expect(await resolvesReplyToBot(source(fetch), "bot", null)).toBe(false);
+    expect(await resolvesReplyToBot(source(fetch), "bot", store)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
   });
   it("checks a cached bot author's origin so utility output is not a direct reply", async () => {
     const fetch = vi.fn(); const message = source(fetch);
@@ -32,15 +21,16 @@ describe("bounded direct reply resolution", () => {
       find: () => Promise.resolve(origin ? { messageId: "target", guildId: "guild", channelId: "channel", origin, sourceMessageId: null, createdAt: 1 } as MessageOriginRecord : null) });
     expect(await resolvesReplyToBot(message, "bot", origins("link_fix"))).toBe(false);
     expect(await resolvesReplyToBot(message, "bot", origins("chat"))).toBe(true);
-    expect(await resolvesReplyToBot(message, "bot", origins(null))).toBe(true);
-    expect(await resolvesReplyToBot(message, "bot", null)).toBe(true);
+    expect(await resolvesReplyToBot(message, "bot", origins(null))).toBe(false);
+    expect(await resolvesReplyToBot(message, "bot", null)).toBe(false);
     expect(await resolvesReplyToBot(message, "other", origins("chat"))).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
   });
   it("bounds a stalled target request and ignores its eventual result", async () => {
-    vi.useFakeTimers(); let release!: (value: unknown) => void;
-    const result = resolvesReplyToBot(source(vi.fn(() => new Promise((resolve) => { release = resolve; }))), "bot", null, 50);
+    vi.useFakeTimers(); let release!: (value: MessageOriginRecord | null) => void;
+    const store: MessageOriginStore = { find: () => new Promise((resolve) => { release = resolve; }), record: vi.fn(), forgetCitingMessages: vi.fn() };
+    const result = resolvesReplyToBot(source(vi.fn()), "bot", store, 50);
     await vi.advanceTimersByTimeAsync(50); expect(await result).toBe(false);
-    release({ guildId: "guild", channelId: "channel", author: { id: "bot" } }); await Promise.resolve();
+    release({ guildId: "guild", channelId: "channel", messageId: "target", origin: "chat", createdAt: 1, sourceMessageId: null }); await Promise.resolve();
   });
 });

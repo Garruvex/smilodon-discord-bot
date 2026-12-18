@@ -329,6 +329,13 @@ export class DefaultMemoryEngine implements MemoryEngine {
           prioritySubjectIds: [...input.subjectIds, ...resolvedAliasIds],
           ...(input.filterSubjectIds?.length ? { subjectIds: input.filterSubjectIds } : {}),
         });
+    // Ordinary conversational retrieval may discuss tagged people, but the
+    // audience and private owner are always the requesting speaker. Explicit
+    // lookup tools have their own validated subject filters.
+    if (input.context && !input.query && !input.filterSubjectIds?.length && input.context.scope.actorId) {
+      const subjects = new Set([...input.subjectIds, ...resolvedAliasIds]);
+      candidates = { memories: candidates.memories.filter((memory) => memory.subjectType !== "member" || subjects.has(memory.subjectId)) };
+    }
     const fetched = candidates.memories.length;
     if (input.context) candidates = { memories: await input.context.recallEligible(candidates.memories, input.now) };
     // Counts only, never IDs or text. Authorization rejections and ranking misses are separate, so a

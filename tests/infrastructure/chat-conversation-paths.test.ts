@@ -13,6 +13,7 @@ import { GuardedConversationContext } from "../../src/application/chat/guarded-c
 import type { ChatRequest, ChatResponse } from "../../src/application/chat/chat-provider.js";
 import type { PersonaSource } from "../../src/application/chat/persona-source.js";
 import { createGuardedMemoryEngine } from "../../src/application/context/guarded-memory-gateway.js";
+import { DefaultMemoryEngine } from "../../src/application/memory/memory-engine.js";
 import { guardModelTransport } from "../../src/application/context/guarded-model-transport.js";
 import type { ApplicationConfiguration } from "../../src/config/configuration.js";
 import { AmbientChatBehavior } from "../../src/infrastructure/discord/behaviors/ambient-chat-behavior.js";
@@ -43,10 +44,11 @@ type Mode = "mention" | "reply" | "ping" | "name" | "followup" | "group" | "reac
 // adapters, access, profile parsing, provenance, lease, runtime, policy,
 // scheduler, delivery support and persistence are the production components.
 async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "invalid_generation" | "revoked" | "shadow" = "reply", actorCount = 1, historyEnabled = true): Promise<{
-  execute: () => Promise<void>; records: Record<string, unknown>[];
+  seedAnswer: (question: Message, text: string) => Promise<void>;
+  execute: (event?: Message) => Promise<void>; records: Record<string, unknown>[];
   decision: ReturnType<typeof vi.fn<(prompt: string) => Promise<unknown>>>;
   reply: ReturnType<typeof vi.fn<(request: ChatRequest) => Promise<ChatResponse>>>;
-  sent: { target: string; content: string }[]; reacted: string[]; source: Message;
+  sent: { target: string | null; content: string }[]; reacted: string[]; source: Message;
   addMessage: (id: string, content: string, authorId?: string, at?: number, replyTo?: string) => Message; members: Map<string, GuildMember>;
   origins: MessageOriginStore; graph: ProductionProvenance["graph"]; state: SqliteChatStateStore; fetch: ReturnType<typeof vi.fn>; profiles: ReturnType<typeof memoryProvider>;
   client: EventEmitter; service: ChatConversationService;
@@ -55,7 +57,7 @@ async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "inval
   const repository = new SqliteMemoryRepository(connection.database);
   const provenance = productionProvenance(connection.database, new SqliteMessageOriginStore(connection.database)); const origins = provenance.origins;
   const watches = new SqliteMessageReactionWatchStore(connection.database); const state = new SqliteChatStateStore(connection.database);
-  const document = freshDocument(); document.branding.displayName = "Pinecone";
+  const document = freshDocument(); document.branding.displayName = "MapleBell";
   Object.assign(document.features, { chatbot: true, channelHistory: historyEnabled, ambientReplies: true, reactionReplies: true, historyReactions: true, music: false });
   document.chat.contextOptOutRoleIds = ["900000000000000003"];
   document.roles.chatbot = [guildId]; document.roles.restricted = ["900000000000000002"];
@@ -69,7 +71,7 @@ async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "inval
   const { logger, records } = captureDiagnosticLogger();
   const eligibility = new SocialChatEligibility(config, profiles, origins, null); provenance.bind(eligibility);
   const members = new Map<string, GuildMember>();
-  const messages = new Collection<string, Message>(); const sent: { target: string; content: string }[] = []; const reacted: string[] = [];
+  const messages = new Collection<string, Message>(); const sent: { target: string | null; content: string }[] = []; const reacted: string[] = [];
   const client = Object.assign(new EventEmitter(), { user: { id: botId }, isReady: (): boolean => true });
   const guild = { id: guildId, members: { me: {} as GuildMember, cache: members, fetch: vi.fn((value: string | { user: string }) => Promise.resolve(members.get(typeof value === "string" ? value : value.user) ?? null)) } };
   const fetch = vi.fn((value: string | { message?: string; before?: string; after?: string; limit?: number }) => {
@@ -82,7 +84,7 @@ async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "inval
   const channel = { permissionsFor: (): { has: () => boolean } => ({ has: (): boolean => true }), id: channelId, guildId, nsfw: false, isThread: (): boolean => false, isTextBased: (): boolean => true, isDMBased: (): boolean => false,
     messages: { cache: new Collection<string, Message>(), fetch }, sendTyping: (): Promise<void> => Promise.resolve(),
     send: (payload: { content: string }): Promise<Message> => {
-      sent.push({ target: "current", content: payload.content });
+      sent.push({ target: null, content: payload.content });
       return Promise.resolve(makeMessage(`delivered-${sent.length}`, payload.content, botId, Date.now()));
     } };
   const makeMessage = (id: string, content: string, authorId = actorId, at = Date.now(), replyTo?: string): Message => {
@@ -112,7 +114,7 @@ async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "inval
   members.get(denied.author.id)!.roles.cache.set("900000000000000003", { id: "900000000000000003", name: "900000000000000003" } as never);
   if (mode === "ping") makeMessage("pending", "Please explain the second option details.", actorId, Date.now() - 250);
   const text = mode === "mention" ? `<@${botId}> Please check the second option.` : mode === "ping" ? `<@${botId}>` :
-    mode === "name" ? "Pinecone, please check the second option." : mode === "group" ? "The game update is out. Anyone tried it?" : "The second one";
+    mode === "name" ? "MapleBell, please check the second option." : mode === "group" ? "The new pottery glaze is here. Anyone tried it?" : "The second one";
   const source = mode === "reaction" ? bot : makeMessage("current", text, actorId, Date.now(), mode === "reply" ? bot.id : undefined);
   if (mode === "reaction") {
     const actors = [actorId];
@@ -157,21 +159,160 @@ async function setup(mode: Mode, behavior: "reply" | "react" | "failed" | "inval
   registry.register(ambient); registry.register(proactive);
   const dispatcher = new BehaviorDispatcher(registry, logger);
   cleanups.push(async () => { service.stopScheduling(); await service.drain(); runtime.stop(); connection.close(); });
-  const execute = async (): Promise<void> => {
+  const execute = async (event = source): Promise<void> => {
     if (mode === "reaction") {
       await watches.register({ guildId, channelId, messageId: bot.id }, Date.now() - 2000);
       await watches.armOnFirstReaction(bot.id, Date.now() - 1000, 1000);
       const client = { user: { id: botId }, channels: { fetch: () => Promise.resolve(channel) } } as unknown as Client;
       await new ReactionReplyScheduler(client, watches, profiles, service, persona, logger, config, null, eligibility, origins).checkNow(Date.now());
     } else {
-      await dispatcher.dispatch(BehaviorEvent.MessageCreated, source);
+      await dispatcher.dispatch(BehaviorEvent.MessageCreated, event);
       await vi.advanceTimersByTimeAsync(16000); await service.drain();
     }
   };
-  return { execute, records, decision, reply, sent, reacted, source, origins, graph: provenance.graph, state, fetch, profiles, addMessage: makeMessage, members, client, service };
+  const seedAnswer = async (question: Message, text: string): Promise<void> => {
+    const prior = await GuardedConversationContext.open(support.createContextPort(question), { count: 0, budget: 0, burstIds: [] });
+    const answer = makeMessage("other-answer", text, botId, question.createdTimestamp + 1000, question.id);
+    await origins.record({ messageId: answer.id, guildId, channelId, origin: "chat", sourceMessageId: question.id,
+      createdAt: answer.createdTimestamp, contextProvenance: prior.provenance(text) }, prior.graphInputs());
+  };
+  return { seedAnswer, execute, records, decision, reply, sent, reacted, source, origins, graph: provenance.graph, state, fetch, profiles, addMessage: makeMessage, members, client, service };
 }
 
 describe("production Discord adapter to effect paths", () => {
+  it.each([
+    "別插話", "我沒問你啦", "又沒問你", "欸，我又沒有問你啊！", "請不要再插嘴了。",
+    "我不是問你 我在問 <@222>", "我不是問你，我在問 <@222>", "我不是問你我是問他", "我不是問你啦是在問她",
+    "我不是問你 我是問小麥", "我不是問你我是問阿明", "不是問你 我在問 Alex", "我不是問你我是問Sam",
+    "我不是問你的", "不是在問你😂", "我 沒有 問 妳 的 啦～🙃！", "不是問你<@!222>", "不是問你啊👍🏽",
+  ])("disengages on a direct rejection after an interruption: %s", async (text) => {
+    const f = await setup("reply");
+    await f.seedAnswer(f.addMessage("tag", "<@222> 我有兩張展覽票", actorId, Date.now() - 3000), "我也想去看展！");
+    const recall = vi.spyOn(DefaultMemoryEngine.prototype, "recall");
+    const commit = vi.spyOn(f.state, "commitSuccessfulExchange");
+    await f.execute(f.addMessage("current", text, actorId, Date.now(), "other-answer"));
+    expect.soft(recall).not.toHaveBeenCalled();
+    expect.soft(f.decision).not.toHaveBeenCalled();
+    expect.soft(commit).not.toHaveBeenCalled();
+    expect.soft(f.service.hasRecentConversation(guildId, channelId, actorId, botId, 20)).toBe(false);
+    expect(f.reply).not.toHaveBeenCalled();
+    expect(f.sent).toEqual([]);
+    expect((await f.state.load(guildId, actorId, channelId, Date.now())).exchanges).toEqual([]);
+    await f.execute(f.addMessage("renewed", `<@${botId}> 現在換你，你怎麼看？`));
+    expect(f.sent.map((entry) => entry.target)).toEqual(["renewed"]);
+  });
+  it.each([`我不是問你我是問<@${botId}>，怎麼看？`, "請翻譯「我不是問你我是問他」", "我不是問你的意見嗎？",
+    "我不是問你 我是問怎麼拿到第二張票？", "我不是問你問題的原因，我是問你怎麼解決？", "我不是問你我是問你剛才說的第二個選項是什麼？", "我沒問你之前可以先看資料嗎？",
+    "我不是沒有在問你啊", "我不是問你，現在換你說說看", "請翻譯「我沒問你啦」", "請幫我翻譯別插話", "我不是沒問你，是你沒回答", "我不是叫你別插話，你怎麼看？", "剛才沒問你，現在想問你怎麼看？"])("keeps explicit asks distinct from rejection: %s", async (text) => {
+    const f = await setup("reply");
+    await f.execute(f.addMessage("current", text, actorId, Date.now(), "answer"));
+    expect(f.sent.map((entry) => entry.target)).toEqual(["current"]);
+  });
+  it.each([["我也不知道誰要賞花", false], ["他問誰要一起賞花？", false], ["他說「誰要一起賞花？」", false], ["誰要一起賞花？", true],
+    ["今晚讀詩，有人想來嗎？", true], ["I wonder if anyone wants to join", false], ["Anyone interested in joining?", true]] as const)(
+    "requires a real invitation after disengagement: %s", async (text, open) => {
+      const f = await setup("group");
+      f.addMessage("rejection", "別插嘴", actorId, Date.now() - 2000);
+      await f.execute(f.addMessage("current", text));
+      expect(f.decision).toHaveBeenCalledTimes(open ? 1 : 0);
+      expect(f.sent.map((entry) => entry.target)).toEqual(open ? [null] : []);
+    });
+  describe.each([false, true])("reply origin with cached author=%s", (cached) => {
+    it.each(["tool", "typed", "human", "chat"] as const)("routes %s by the scoped origin", async (kind) => {
+      const f = await setup(kind === "typed" ? "mention" : kind === "chat" ? "reply" : "name");
+      const panel = kind === "tool" || kind === "typed";
+      const target = panel ? f.addMessage("panel", "tool panel", botId, Date.now() - 2000) :
+        kind === "human" ? f.addMessage("human", "分享", "222", Date.now() - 2000) : null;
+      if (panel) await f.origins.record({ guildId, channelId, messageId: "panel", origin: "tool", sourceMessageId: null, createdAt: Date.now() - 2000 });
+      const text = kind === "typed" ? `<@${botId}> 你怎麼看？` : kind === "chat" ? "那下一步呢？" : "MapleBell，你怎麼看？";
+      const current = f.addMessage("current", text, actorId, Date.now(), target?.id ?? "answer");
+      if (cached) {
+        const referenced = target ?? await current.channel.messages.fetch("answer");
+        if (!referenced.inGuild()) throw new Error("Expected a guild message");
+        current.channel.messages.cache.set(referenced.id, referenced);
+      }
+      await f.execute(current);
+      expect(f.reply).toHaveBeenCalledTimes(kind === "tool" ? 0 : 1);
+      expect(f.sent.map((entry) => entry.target)).toEqual(kind === "tool" ? [] : ["current"]);
+      expect((await f.state.load(guildId, actorId, channelId, Date.now())).exchanges).toHaveLength(kind === "tool" ? 0 : 1);
+    });
+  });
+
+  it.each(["name", "mention"] as const)("answers a clear %s despite a human reference or a quoted correction", async (mode) => {
+    const f = await setup(mode);
+    f.addMessage("human", "整理好了", "222", Date.now() - 1000);
+    const text = mode === "name" ? "MapleBell，你怎麼看？" : `<@${botId}> 請翻譯「不要插話」`;
+    await f.execute(f.addMessage("current", text, actorId, Date.now(), mode === "name" ? "human" : undefined));
+    expect(f.sent.map((item) => item.target)).toEqual(["current"]);
+    expect(f.reply.mock.calls[0]![0].message).toBe(text);
+    if (mode === "name") expect(f.reply.mock.calls[0]![0].replyChain.at(-1)?.messageId).toBe("human");
+  });
+  it.each(["別插嘴", "<@222> 來看展嗎？"] as const)("respects the speaker's boundary through unrelated chatter after %s", async (prior) => {
+    const f = await setup("group");
+    f.addMessage("prior", prior, actorId, Date.now() - 25000);
+    for (let i = 0; i < 16; i++) f.addMessage(`aside-${i}`, "聊天", "333", Date.now() - 20000 + i);
+    await f.execute(f.addMessage("current", "你們兩個要報名嗎"));
+    expect(f.decision).not.toHaveBeenCalled();
+    expect(f.sent).toEqual([]);
+    await f.execute(f.addMessage("new", `<@${botId}> 你有什麼建議？`));
+    expect(f.sent.map((item) => item.target)).toEqual(["new"]);
+  });
+  it.each(["new-speaker", "open-invitation"] as const)("keeps disengagement scoped for %s", async (mode) => {
+    const f = await setup("group");
+    f.addMessage("rejection", "別插嘴", mode === "new-speaker" ? "222" : actorId, Date.now() - 2000);
+    await f.execute(f.addMessage("current", mode === "new-speaker" ? "新版本上線了" : "大家想一起賞花嗎？"));
+    expect(f.sent.map((item) => item.target)).toEqual([null]);
+    expect((await f.state.load(guildId, actorId, channelId, Date.now())).exchanges).toEqual([]);
+  });
+  it.each(["name", "mention"] as const)("deduplicates %s dispatch by ID while accepting identical text with a new ID", async (mode) => {
+    const f = await setup(mode);
+    await f.execute();
+    if (mode === "mention") await vi.advanceTimersByTimeAsync(600000);
+    await f.execute();
+    expect(f.sent).toHaveLength(1);
+    await f.execute(f.addMessage("new", f.source.content));
+    expect(f.sent.map((item) => item.target)).toEqual(["current", "new"]);
+    expect((await f.state.load(guildId, actorId, channelId, Date.now())).exchanges.map((ex) => ex.user.sourceMessageId)).toEqual(["current", "new"]);
+  });
+  it.each(["name", "mention", "followup"] as const)("does not grant continuity to misdirected %s delivery", async (mode) => {
+    const f = await setup(mode);
+    const send = f.source.reply.bind(f.source);
+    f.source.reply = async (payload): ReturnType<Message["reply"]> => Object.assign(await send(payload), { reference: { channelId, messageId: "wrong" } });
+    await f.execute();
+    expect(f.sent).toHaveLength(1);
+    expect((await f.state.load(guildId, actorId, channelId, Date.now())).exchanges).toEqual([]);
+    expect(await f.origins.find(guildId, channelId, "delivered-1")).toBeNull();
+    expect(f.service.hasRecentConversation(guildId, channelId, actorId, botId, 20)).toBe(false);
+  });
+  it.each(["missing", "sibling"] as const)("refuses a %s reference without retrying the successful send", async (mode) => {
+    const f = await setup("mention");
+    const send = f.source.reply.bind(f.source);
+    f.source.reply = async (payload): ReturnType<Message["reply"]> => Object.assign(await send(payload), {
+      reference: mode === "missing" ? null : { channelId: "sibling", messageId: f.source.id },
+    });
+    await f.execute();
+    expect(f.sent).toHaveLength(1);
+    expect((await f.state.load(guildId, actorId, channelId, Date.now())).exchanges).toEqual([]);
+    expect(await f.origins.find(guildId, channelId, "delivered-1")).toBeNull();
+  });
+  it("keeps the speaker's own pair ahead of a newer similarly worded exchange", async () => {
+    const f = await setup("mention");
+    await f.seedAnswer(f.addMessage("vases", "第二個花瓶是什麼顏色", "222", Date.now() - 3000), "第二個花瓶是紅色的");
+    await f.execute(f.addMessage("current", `<@${botId}> 你剛剛給我的第二個選項是什麼`));
+    const request = f.reply.mock.calls[0]![0];
+    expect(request.contextLease!.retrievalHistory.map((event) => event.content)).toEqual([
+      "Please check the second test option.", "Would you like the first or second option?"]);
+    expect(request.channelHistory.map((event) => event.messageId)).toEqual(["question", "answer"]);
+  });
+  it("omits a later committed session when handling a delayed earlier trigger", async () => {
+    const f = await setup("mention");
+    await f.execute();
+    await f.execute(f.addMessage("older", `<@${botId}> earlier question`, actorId, f.source.createdTimestamp - 60000));
+    expect(f.reply).toHaveBeenCalledTimes(2);
+    const request = f.reply.mock.calls[1]![0];
+    expect(request.recentHistory).toEqual([]);
+    expect(request.contextLease!.retrievalHistory.map((event) => event.content)).not.toContain(f.source.content);
+  });
   it.each([false, true])("requires a currently authorized reactor, while allowing another reactor to lose interaction access (remaining=%s)", async (remaining) => {
     const fixture = await setup("reaction", "reply", remaining ? 2 : 1);
     fixture.reply.mockImplementation(() => {
@@ -241,15 +382,17 @@ describe("production Discord adapter to effect paths", () => {
     expect(fixture.sent).toHaveLength(0);
     expect(fixture.records.filter((record) => record.event === "chat.context.refreshed")).toHaveLength(1);
   });
-  it("keeps a non-triggering participant's messages in the authorized context", async () => {
+  it("keeps relevant non-triggering context and omits unrelated chatter", async () => {
     const fixture = await setup("mention");
     const roleId = "900000000000000001";
     await fixture.profiles.update(guildId, { chatbotRoleIds: [roleId] });
     fixture.members.get(actorId)!.roles.cache.set(roleId, { id: roleId, name: "Chat" } as never);
-    fixture.addMessage("bystander", "PUBLIC_BYSTANDER_CONTEXT", "non-triggering", Date.now() - 50);
+    fixture.addMessage("unrelated", "UNRELATED_CHATTER", "non-triggering", Date.now() - 60);
+    fixture.addMessage("bystander", "PUBLIC_BYSTANDER_CONTEXT second option", "non-triggering", Date.now() - 50);
     await fixture.execute();
     expect(fixture.sent).toHaveLength(1);
-    expect(fixture.reply.mock.calls[0]![0].channelHistory).toContainEqual(expect.objectContaining({ authorId: "non-triggering", content: "PUBLIC_BYSTANDER_CONTEXT" }));
+    expect(fixture.reply.mock.calls[0]![0].channelHistory).toContainEqual(expect.objectContaining({ authorId: "non-triggering", content: "PUBLIC_BYSTANDER_CONTEXT second option" }));
+    expect(JSON.stringify(fixture.reply.mock.calls[0]![0].channelHistory)).not.toContain("UNRELATED_CHATTER");
   });
   it("delivers a direct tag after repeated nested model checks without another Discord history scan", async () => {
     const fixture = await setup("mention");
@@ -285,7 +428,7 @@ describe("production Discord adapter to effect paths", () => {
       expect(fixture.reply).toHaveBeenCalledOnce();
       const optional = mode === "followup" || mode === "group" || mode === "reaction";
       expect(fixture.decision).toHaveBeenCalledTimes(optional ? 1 : 0);
-      expect(fixture.sent).toHaveLength(1); expect(fixture.sent[0]?.target).toBe(mode === "reaction" ? "answer" : "current");
+      expect(fixture.sent).toHaveLength(1); expect(fixture.sent[0]?.target).toBe(mode === "reaction" ? "answer" : mode === "group" ? null : "current");
       expect(fixture.records.filter((record) => record.event === "chat.turn.completed")).toHaveLength(1);
       expect(fixture.records).toContainEqual(expect.objectContaining({ event: "chat.turn.plan", context: "guarded_text", state: "ready" }));
       const stored = await fixture.origins.find(guildId, channelId, "delivered-1");

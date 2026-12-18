@@ -148,7 +148,7 @@ export function continuityMetrics(rows: readonly ContinuityRow[], cases: Readonl
     rows: rows.length, actionAccuracy: rate(rows.filter((row) => row.action === row.expected).length, rows.length) ?? 0,
     missedExplicit: explicit.filter((row) => row.action === "ignore").length, explicitRequests: explicit.length,
     falseInterruptions: optional.filter((row) => row.action === "reply").length, optionalSilences: optional.length,
-    targetAccuracy: rate(replied.filter((row) => (row.replyTargetMessageId ?? row.targetMessageId) === row.targetMessageId).length, replied.length),
+    targetAccuracy: rate(replied.filter((row) => row.replyTargetMessageId === row.targetMessageId).length, replied.length),
     // A required case the bot did not answer counts as not using the statement.
     requiredCases: required.length, requiredUse: rate(required.filter((row) => row.action === "reply" && usesRequired(cases.get(row.caseId)!, row.text) === true).length, required.length),
     contextAvailability: rate(withContext.filter((row) => row.contextHasRequired).length, withContext.length),

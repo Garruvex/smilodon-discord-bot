@@ -1,9 +1,10 @@
-import { allowsDurableWrites, resolveChannelMemoryMode } from "../../../application/memory/memory-channel-policy.js";
+import { discordMemoryMode } from "./discord-memory-mode.js";
+import { allowsDurableWrites } from "../../../application/memory/memory-channel-policy.js";
 import { hashContent } from "../../../application/assets/content-hash.js";
 import { PermissionFlagsBits, type GuildMember, type Message } from "discord.js";
 import { characterSettings } from "../../../application/chat/character-settings.js";
 import type { MessageOriginRecord, MessageOriginStore } from "../../../application/chat/message-origin-store.js";
-import { ChatPolicy, type ChatPurpose } from "../../../application/chat/chat-policy.js";
+import { ChatPolicy, isExplicitInteraction, isInteraction, type ChatPurpose } from "../../../application/chat/chat-policy.js";
 import type { ApplicationConfiguration } from "../../../config/configuration.js";
 import type { GuildConfigurationProvider } from "../../../config/guild-configuration-provider.js";
 import { isInGameChannel, type IsGameChannel } from "./game-channel-guard.js";
@@ -74,7 +75,7 @@ export class SocialChatEligibility {
     return hashContent(JSON.stringify(profile ? { chatbot: profile.features.chatbot, history: profile.features.channelHistory,
       memoryMode: this.contextMemoryMode(message), contextEnabled: characterSettings(profile).channelOverrides[message.channelId]?.contextEnabled !== false } : null));
   }
-  public contextMemoryMode(message: Message): string { return resolveChannelMemoryMode(this.profiles.find(message.guildId ?? "")?.chat.channelMemoryModes ?? {}, message.channelId); }
+  public contextMemoryMode(message: Message): string { return discordMemoryMode(this.profiles.find(message.guildId ?? "")?.chat.channelMemoryModes ?? {}, message); }
   public hasContextRoleExclusions(source: Message): boolean { return !!(source.guildId && this.profiles.find(source.guildId)?.chat.contextOptOutRoleIds?.length); }
   public async checkGuardedActor(source: Message, member: GuildMember, channelAuthorized = false): Promise<boolean> {
     const profile = source.guildId ? this.profiles.find(source.guildId) : null;
@@ -82,7 +83,7 @@ export class SocialChatEligibility {
   }
   public canPersistContext(message: Message): boolean {
     const profile = message.guildId ? this.profiles.find(message.guildId) : null;
-    return !!profile && allowsDurableWrites(resolveChannelMemoryMode(profile.chat.channelMemoryModes, message.channelId));
+    return !!profile && allowsDurableWrites(discordMemoryMode(profile.chat.channelMemoryModes, message));
   }
   public canShareContext(message: Message): boolean {
     return this.canPersistContext(message) && !!message.guildId && this.profiles.find(message.guildId)?.chat.sharedMemoryEnabled === true;
@@ -90,7 +91,7 @@ export class SocialChatEligibility {
   public contextRetention(message: Message): "durable" | "session" | "none" {
     const profile = message.guildId ? this.profiles.find(message.guildId) : null;
     if (!profile) return "none";
-    const mode = resolveChannelMemoryMode(profile.chat.channelMemoryModes, message.channelId);
+    const mode = discordMemoryMode(profile.chat.channelMemoryModes, message);
     return allowsDurableWrites(mode) ? "durable" : mode === "session_only" ? "session" : "none";
   }
   public async checkGuardedSource(message: Message, member: GuildMember | null, current: boolean, channelAuthorized = false, forgotten?: boolean): Promise<SocialEligibility> {
@@ -148,7 +149,7 @@ export class SocialChatEligibility {
     if (!message.inGuild()) return false;
     const profile = this.profiles.find(message.guildId);
     return !!profile?.features.chatbot && profile.features.channelHistory &&
-      profile.chat.channelMemoryModes[message.channelId] !== "disabled" && characterSettings(profile).channelOverrides[message.channelId]?.contextEnabled !== false &&
+      discordMemoryMode(profile.chat.channelMemoryModes, message) !== "disabled" && characterSettings(profile).channelOverrides[message.channelId]?.contextEnabled !== false &&
       await this.canUseContextChannel(message, true);
   }
 
@@ -166,7 +167,7 @@ export class SocialChatEligibility {
 
   public collectionPolicyCurrent(message: Message, authorIds: readonly string[], history: boolean, memoryMode: string): boolean {
     const profile = message.guildId ? this.profiles.find(message.guildId) : null;
-    if (!profile?.features.chatbot || resolveChannelMemoryMode(profile.chat.channelMemoryModes, message.channelId) !== memoryMode || !this.botCanReadChannel(message, history)) return false;
+    if (!profile?.features.chatbot || discordMemoryMode(profile.chat.channelMemoryModes, message) !== memoryMode || !this.botCanReadChannel(message, history)) return false;
     if (history && (!profile.features.channelHistory || characterSettings(profile).channelOverrides[message.channelId]?.contextEnabled === false)) return false;
     return authorIds.every((id) => this.policy.canCollect(profile, { userId: id,
       member: message.guild?.members.cache?.get(id) ?? (id === message.author.id ? message.member : null) }));
@@ -178,6 +179,8 @@ export class SocialChatEligibility {
     if (!message.inGuild()) return { eligible: false, reason: "not_guild" };
     const profile = this.profiles.find(message.guildId);
     if (!profile) return { eligible: false, reason: "chat_disabled" };
+    if (!(isInteraction(purpose) && isExplicitInteraction(purpose)) && discordMemoryMode(profile.chat.channelMemoryModes, message) === "disabled")
+      return { eligible: false, reason: "memory_disabled" };
     const admission = this.policy.admit(profile, message.channelId, purpose, { userId: message.author.id, bot: message.author.bot, member });
     return admission.admitted ? { eligible: true, reason: "eligible" } : { eligible: false, reason: admission.reason };
   }
@@ -201,16 +204,18 @@ export class SocialChatEligibility {
 
   // A reply to the bot's own non-chat output (link fixes, game narration,
   // panels) belongs to that utility, not to chat: no reaction, no context.
-  // Only the recorded origin decides; untagged legacy messages keep today's
-  // behavior, and a typed @mention still asks chat directly.
+  // A typed mention can still ask chat directly. Unknown bot output cannot.
   private async repliesToUtilityOutput(message: Message, fresh = false): Promise<boolean | undefined> {
     const target = message.reference?.messageId;
     if (message.author.bot || !target || message.reference?.channelId && message.reference.channelId !== message.channelId ||
-        !message.mentions?.repliedUser?.bot) return false;
+        message.reference?.guildId && message.reference.guildId !== message.guildId) return false;
     const botId = message.client?.user?.id;
     if (botId && (message.content.includes(`<@${botId}>`) || message.content.includes(`<@!${botId}>`))) return false;
     const origin = await this.findOrigin(message.guildId!, message.channelId, target, fresh).catch(() => undefined);
     if (origin === undefined) return undefined;
-    return !!origin && origin.origin !== "chat";
+    // Discord may omit both the reply ping and the cached target author.
+    // A recorded utility origin remains authoritative in either case.
+    if (origin) return origin.origin !== "chat";
+    return !!(message.mentions?.repliedUser ?? message.channel?.messages?.cache?.get(target)?.author)?.bot;
   }
 }

@@ -21,7 +21,9 @@ export function authorizeConversationEffects(response: ChatResponse, sourceMessa
   if (!reaction) { response.reactionEmoji = null; response.historyReactions = []; }
   response.ambientAction = text ? "reply" : "ignore";
   const targetMessageId = permitted ? result.decision.responseToEventId ?? sourceMessageId : null;
-  if (targetMessageId) response.replyTargetMessageId = targetMessageId;
+  // A channel contribution has a trigger for authorization and reactions,
+  // but no Discord reply reference.
+  if (targetMessageId && (!text || result?.decision.recipientIds.length)) response.replyTargetMessageId = targetMessageId;
   else delete response.replyTargetMessageId;
   const effects: ApprovedConversationEffects = Object.freeze({ action, targetMessageId, reactionEmoji: response.reactionEmoji,
     historyReactions: Object.freeze(response.historyReactions.map((item) => Object.freeze({ ...item }))) });

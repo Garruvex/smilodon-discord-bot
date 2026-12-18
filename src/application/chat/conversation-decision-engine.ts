@@ -51,6 +51,7 @@ export class ConversationDecisionEngine {
   public admitSimple(request: Request, input: { action: "reply" | "react"; kind: "followup" | "joining"; now: number; policyVersion: string }): ConversationDecisionResult {
     const result = this.result(request, resolveConversationTrigger(request), input.now, input.policyVersion, input.action === "react" ? "simple_reaction" : "simple_reply",
       "ready", input.action, input.action === "react" ? "social" : "contribute");
+    if (input.kind === "joining") result.decision.recipientIds = [];
     result.decision.participationKind = input.kind === "followup" ? "continuation" : "spontaneous";
     return result;
   }
@@ -122,7 +123,7 @@ export class ConversationDecisionEngine {
       const result = this.result(request, trigger, now, policyVersion, reaction ? "reaction_only" : "accepted_contribution", "ready", reaction ? "react" : "reply", interpretation.intent, proposal.recipientEvidence);
       result.decision.participationKind = kind;
       result.decision.responseToEventId = proposal.target;
-      result.decision.recipientIds = [events.find((event) => event.messageId === proposal.target)!.authorId];
+      result.decision.recipientIds = kind === "spontaneous" ? [] : [events.find((event) => event.messageId === proposal.target)!.authorId];
       return { ...base, local: kind === "continuation" ? "continuing" : local, result, contribution: reaction ? null : proposal.contribution,
         targetMessageId: proposal.target, targetConfidence: proposal.targetConfidence, reaction };
     }

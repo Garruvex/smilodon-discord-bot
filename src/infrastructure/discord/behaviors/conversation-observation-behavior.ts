@@ -1,3 +1,4 @@
+import { discordMemoryMode } from "./discord-memory-mode.js";
 import type { Message } from "discord.js";
 import type { Logger } from "pino";
 import { BehaviorEvent, BehaviorResult, type BotBehavior } from "../../../application/behaviors/behavior.js";
@@ -20,7 +21,7 @@ export class ConversationObservationBehavior implements BotBehavior<BehaviorEven
     return message.inGuild() && !message.author.bot && (await this.eligibility.check(message, "observation")).eligible;
   }
   public execute(message: Message): Promise<BehaviorResult> {
-    if (message.guildId && this.profiles.find(message.guildId)?.chat.channelMemoryModes[message.channelId] !== "disabled") {
+    if (message.guildId && discordMemoryMode(this.profiles.find(message.guildId)?.chat.channelMemoryModes ?? {}, message) !== "disabled") {
       this.conversation.observe(message.guildId, message.channelId, this.support.toChannelHistoryMessages([message])[0]!);
     }
     return Promise.resolve(BehaviorResult.Continue);

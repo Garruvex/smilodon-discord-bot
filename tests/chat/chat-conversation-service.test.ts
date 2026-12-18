@@ -472,9 +472,14 @@ describe("ChatConversationService", () => {
     };
     const service = new ChatConversationService(provider, store, testMemoryEngine().engine);
 
+    // Give the queued trigger a timestamp after the first delivery.
+    const second = input("two");
+    second.sourceMessageId = "second";
+    second.currentEvent = { type: "message", messageId: "second", channelId: second.channelId, authorId: second.currentUser.id,
+      timestampMs: Date.now() + 60_000, replyToMessageId: null, mentionedUserIds: [] };
     await Promise.all([
       service.run(input("one"), (reply) => Promise.resolve(reply.text)),
-      service.run(input("two"), (reply) => Promise.resolve(reply.text)),
+      service.run(second, (reply) => Promise.resolve(reply.text)),
     ]);
     expect(seenHistoryLengths).toEqual([0, 2]);
   });
