@@ -48,7 +48,7 @@ export class CampaignRecovery {
     const result = await setup.provision(key);
     switch (result.kind) {
       case "ok":
-        await cards.sync(key, true);
+        await cards.sync(key, true, "channel_deleted");
         return;
       case "missingPermissions":
         await issues.raise(key, "permissions", result.missing.join(", "));

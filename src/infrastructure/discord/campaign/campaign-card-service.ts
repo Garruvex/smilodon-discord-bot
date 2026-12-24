@@ -40,6 +40,7 @@ import { renderLobbyCard } from "./lobby-card.js";
 import { renderOfferCard } from "./offer-card.js";
 import { renderOpportunityAttackCard } from "./opportunity-attack-card.js";
 import { renderReactionCard } from "./reaction-card.js";
+import { PanelDraw, panelFailure, panelLog, warningDraw, type DrawTrigger } from "./panel-diagnostics.js";
 import { renderSmiteCard } from "./smite-card.js";
 
 export interface CampaignCardServiceOptions {
@@ -70,11 +71,39 @@ export interface CampaignCardServiceOptions {
 // permission does not become a failing call on every click (Repair ignores it).
 const failureCooldownMs = 30_000;
 
+// Only failed reads get the grace period. A failed edit/send may leave
+// controls stale and retains the existing immediate issue and write retries.
+const verificationDelays = [3_000, 8_000] as const;
 interface CardFailure {
-  readonly card: string;
-  // "cooling": skipped because it failed a moment ago; it is still broken.
-  readonly code: CampaignIssueCode | "cooling";
-  readonly detail: string;
+  readonly code: CampaignIssueCode;
+  readonly at: number;
+  readonly checks: number;
+  readonly writes: number;
+  retryAt?: number;
+}
+
+interface CardPass {
+  readonly pending: Map<string, CardFailure>;
+  readonly failed: Set<string>;
+  readonly confirmed: Set<string>;
+  readonly draw: PanelDraw;
+}
+
+function awaitingCheck(failure: CardFailure): boolean {
+  return failure.code === "cardsFailed" && failure.checks > 0 && failure.checks <= verificationDelays.length;
+}
+
+// Missing from the rendered list alone is not proof of retirement: a channel,
+// glossary or adventure can be temporarily unavailable. Use saved game state.
+function retiredPanel(name: string, record: CampaignRecord, campaign: StoredCampaign | undefined): boolean {
+  if (!campaign || record.lifecycle === "lobby") return false;
+  const { state } = campaign;
+  if (name === "lobby") return true;
+  if (name.startsWith("offer:")) return state.offers[name] === undefined;
+  if (name === "reaction") return state.encounter?.resolution?.reaction == null;
+  if (name === "smite") return state.encounter?.resolution?.smite == null;
+  if (name === "opportunity") return state.encounter?.pendingMove?.offer == null;
+  return false;
 }
 
 interface DesiredCard {
@@ -104,7 +133,7 @@ export class CampaignCardService implements CardRefresher {
 
   // Coalesced and in the background: requests that arrive while one is queued
   // share it, and a failure is logged, never thrown at the game.
-  public refresh(key: CampaignKey): void {
+  public refresh(key: CampaignKey, trigger: DrawTrigger = "refresh"): void {
     const id = `${key.guildId}:${key.campaignId}`;
     if (this.scheduled.has(id)) return;
     this.scheduled.add(id);
@@ -114,9 +143,9 @@ export class CampaignCardService implements CardRefresher {
       await new Promise((resolve) => setTimeout(resolve, 150));
       this.scheduled.delete(id);
       try {
-        await this.syncNow(key);
+        await this.syncNow(key, false, false, trigger);
       } catch (error) {
-        this.options.logger.error({ err: error, guildId: key.guildId, campaignId: key.campaignId }, "Campaign card refresh failed");
+        panelLog(this.options.logger, "error", panelFailure(error), "Campaign card refresh failed");
       }
     });
   }
@@ -124,8 +153,8 @@ export class CampaignCardService implements CardRefresher {
   // Draws the cards now and waits: used when order matters (narration first,
   // then the next panel), by Repair, and at startup. `verify` also checks that
   // each unchanged card still exists on Discord and draws it again if not.
-  public sync(key: CampaignKey, verify = false): Promise<void> {
-    return this.queue.run(`${key.guildId}:${key.campaignId}`, () => this.syncNow(key, verify));
+  public sync(key: CampaignKey, verify = false, trigger: DrawTrigger = verify ? "repair" : "sync", retry = 0, parentRedrawId?: number): Promise<void> {
+    return this.queue.run(`${key.guildId}:${key.campaignId}`, () => this.syncNow(key, verify, false, trigger, retry, parentRedrawId));
   }
 
   // After a restart: every server's hub and every unfinished game's cards are
@@ -137,16 +166,16 @@ export class CampaignCardService implements CardRefresher {
     }));
     for (const { record } of records) {
       try {
-        await this.sync(record.key, true);
+        await this.sync(record.key, true, "startup");
       } catch (error) {
-        this.options.logger.error({ err: error, guildId: record.key.guildId, campaignId: record.key.campaignId }, "Campaign card recovery failed");
+        panelLog(this.options.logger, "error", panelFailure(error), "Campaign card recovery failed");
       }
     }
     for (const guild of settings) {
       try {
         await this.syncHub(guild.guildId, true);
       } catch (error) {
-        this.options.logger.error({ err: error, guildId: guild.guildId }, "Campaign hub recovery failed");
+        panelLog(this.options.logger, "error", panelFailure(error), "Campaign hub recovery failed");
       }
     }
   }
@@ -163,9 +192,9 @@ export class CampaignCardService implements CardRefresher {
     for (const [index, { record }] of records.entries()) {
       guilds.add(record.key.guildId);
       try {
-        await this.queue.run(`${record.key.guildId}:${record.key.campaignId}`, () => this.syncNow(record.key, index === verifiedRecord, true));
+        await this.queue.run(`${record.key.guildId}:${record.key.campaignId}`, () => this.syncNow(record.key, index === verifiedRecord, true, "reconcile"));
       } catch (error) {
-        this.options.logger.error({ err: error, guildId: record.key.guildId, campaignId: record.key.campaignId }, "Campaign card reconciliation failed");
+        panelLog(this.options.logger, "error", panelFailure(error), "Campaign card reconciliation failed");
       }
     }
     const guildIds = [...guilds];
@@ -173,7 +202,7 @@ export class CampaignCardService implements CardRefresher {
       try {
         await this.syncHub(guildId, index === this.verificationCursor % guildIds.length);
       } catch (error) {
-        this.options.logger.error({ err: error, guildId }, "Campaign hub reconciliation failed");
+        panelLog(this.options.logger, "error", panelFailure(error), "Campaign hub reconciliation failed");
       }
     }
     this.verificationCursor += 1;
@@ -203,14 +232,14 @@ export class CampaignCardService implements CardRefresher {
       if (lost.length === 0) continue;
       await this.saveReferences(record.key, {}, lost);
       if (lost.includes("hub")) hubTouched = true;
-      if (lost.some((name) => name !== "hub")) this.refresh(record.key);
+      if (lost.some((name) => name !== "hub")) this.refresh(record.key, "message_deleted");
     }
     // A lost hub message redraws the control first so the games stay below it.
     if (hubTouched) {
       try {
         await this.syncHub(guildId);
       } catch (error) {
-        this.options.logger.error({ err: error, guildId }, "Campaign hub redraw failed");
+        panelLog(this.options.logger, "error", panelFailure(error), "Campaign hub redraw failed");
       }
     }
   }
@@ -232,13 +261,53 @@ export class CampaignCardService implements CardRefresher {
     return record.cards[cardKey]?.messageId === messageId;
   }
 
-  private async syncNow(key: CampaignKey, verify = false, deferHub = false): Promise<void> {
+  // Provisioning channels does not establish that Discord can read or edit
+  // their panels. Repair must retain those issues until the card pass succeeds.
+  public hasUnresolvedPanel(key: CampaignKey, code: CampaignIssueCode): boolean {
+    const pending = this.unresolved.get(`${key.guildId}:${key.campaignId}`);
+    return pending !== undefined && [...pending.values()].some((failure) => failure.code === code);
+  }
+
+  private async syncNow(key: CampaignKey, verify: boolean, deferHub: boolean, trigger: DrawTrigger, retry = 0, parentRedrawId?: number): Promise<void> {
+    const draw = new PanelDraw(this.options.logger, key, trigger, verify, retry, parentRedrawId);
+    const id = `${key.guildId}:${key.campaignId}`;
+    const pass: CardPass = { pending: this.unresolved.get(id) ?? new Map<string, CardFailure>(), failed: new Set(), confirmed: new Set(), draw };
+    try {
+      await this.drawCards(key, verify, deferHub, pass);
+    } catch (error) {
+      draw.finish(pass.failed.size, panelFailure(error));
+      throw error;
+    } finally {
+      if (pass.pending.size) this.unresolved.set(id, pass.pending);
+      else this.unresolved.delete(id);
+    }
+    draw.finish(pass.failed.size);
+  }
+
+  private async drawCards(key: CampaignKey, verify: boolean, deferHub: boolean, pass: CardPass): Promise<void> {
+    const { pending } = pass;
     const loaded = await this.options.unitOfWork.transaction(async (tx) => ({ stored: await tx.loadRecord(key), campaign: await tx.loadCampaign(key) }));
-    if (loaded.stored === undefined) return;
+    if (loaded.stored === undefined) {
+      pending.clear();
+      this.scheduleRetry(key, pass);
+      return;
+    }
     const { record } = loaded.stored;
     const desired = await this.desiredCards(record, loaded.campaign, await this.thumbnails(loaded.campaign));
+    // A cached refresh can race startup recovery. Restore outstanding panel
+    // names from the persisted issue, without treating setup errors as cards.
+    const tracked = new Set([...Object.keys(record.cards), ...pending.keys()]);
+    for (const issue of record.issues ?? []) {
+      if (issue.code === "deliveryFailed") continue;
+      for (const name of issue.detail.split(", ")) {
+        tracked.add(name);
+        const panel = issue.code === "cardsFailed" || record.cards[name] !== undefined || desired.some((card) => card.key === name);
+        if (panel && !pending.has(name)) {
+          pending.set(name, { code: issue.code, at: issue.since, checks: verificationDelays.length + 1, writes: 0 });
+        }
+      }
+    }
     const updates: Record<string, CardReference> = {};
-    const failures: CardFailure[] = [];
     // A lobby card becomes the campaign card in place when the adventure starts.
     const inherited = record.cards.party === undefined && record.cards.lobby !== undefined ? { party: record.cards.lobby } : {};
     const existing: Readonly<Record<string, CardReference>> = { ...record.cards, ...inherited };
@@ -248,8 +317,10 @@ export class CampaignCardService implements CardRefresher {
     // Within each channel, actionable controls go first and requests remain serial.
     await Promise.all([...channels.values()].map(async (cards) => {
       cards.sort((a, b) => Number(b.key === "adventure") - Number(a.key === "adventure"));
+      let hero = 0;
       for (const card of cards) {
-        const reference = await this.place(card, existing[card.key], verify, `${key.guildId}:${key.campaignId}:${card.key}`, failures);
+        const panel = card.key.startsWith("hero:") ? "hero:" + (++hero) : card.key.startsWith("offer:") ? "offer" : card.key;
+        const reference = await this.place(card, existing[card.key], verify, pass, panel);
         const saved = record.cards[card.key];
         if (reference !== null && (saved === undefined || saved.messageId !== reference.messageId || saved.channelId !== reference.channelId || saved.renderedHash !== reference.renderedHash || saved.epoch !== reference.epoch)) {
           updates[card.key] = reference;
@@ -259,19 +330,24 @@ export class CampaignCardService implements CardRefresher {
         }
       }
     }));
-    // An offer that was answered leaves the Party channel; an answered reaction, smite, or opportunity attack leaves the Adventure channel.
-    const answered = Object.keys(record.cards).filter(
-      (name) => (name.startsWith("offer:") || name === "reaction" || name === "smite" || name === "opportunity") && !desired.some((card) => card.key === name),
-    );
-    for (const name of answered) {
+    // A failed send may have no saved reference. A restart may also have
+    // lost the in-memory retry. Include persisted issue details in both cases.
+    const retired = [...tracked].filter((name) => retiredPanel(name, record, loaded.campaign));
+    for (const name of retired) {
+      pending.delete(name);
+      // The party inherits the lobby message in place.
+      if (name === "lobby") continue;
       const card = record.cards[name];
       if (card === undefined) continue;
       this.expectRemoval(card.messageId);
       await this.options.messages.remove(card.channelId, card.messageId).catch(() => undefined);
     }
-    await this.saveReferences(key, updates, [...(record.lifecycle !== "lobby" && record.cards.lobby !== undefined ? ["lobby"] : []), ...answered]);
-    await this.reportFailures(key, record, failures);
-    this.retryTransient(key, failures.some((failure) => failure.code === "cardsFailed" || failure.code === "cooling"));
+    await this.saveReferences(key, updates, retired.filter((name) => record.cards[name] !== undefined));
+    if (record.lifecycle === "archived") pending.clear();
+    pass.draw.pendingChecks = [...pending.values()].filter(awaitingCheck).length;
+    pass.draw.recovered = pass.confirmed.size > 0 && pending.size === 0;
+    await this.reportFailures(key, record, pass, retired);
+    this.scheduleRetry(key, pass, desired);
     await this.syncStatusTag(record, loaded.campaign, verify && !deferHub);
     if (!deferHub) await this.syncHub(key.guildId, verify);
   }
@@ -296,7 +372,7 @@ export class CampaignCardService implements CardRefresher {
       await resources.setForumPostTag(forumId, postId, tag, "D&D campaign: status tag");
       this.appliedTags.set(postId, tag);
     } catch (error) {
-      logger.error({ err: error, guildId: record.key.guildId, campaignId: record.key.campaignId }, "Campaign status tag could not be set");
+      panelLog(logger, "error", panelFailure(error), "Campaign status tag could not be set");
     }
   }
 
@@ -375,7 +451,7 @@ export class CampaignCardService implements CardRefresher {
       try {
         made.set(sheet.id, await pictures.thumbnail({ characterId: sheet.id, name: sheet.name, ...(sheet.origin === undefined ? {} : { libraryCharacterId: sheet.origin.libraryCharacterId }) }));
       } catch (error) {
-        this.options.logger.warn({ err: error, characterId: sheet.id }, "A hero thumbnail could not be made");
+        panelLog(this.options.logger, "warn", panelFailure(error), "A hero thumbnail could not be made");
       }
     }
     return made;
@@ -459,24 +535,25 @@ export class CampaignCardService implements CardRefresher {
     return cards;
   }
 
-  // A game whose cards cannot be drawn is the organizer's to fix (missing
-  // permission, deleted channel), so it is written on the record once; a sync
-  // that draws everything clears it. A finished game raises nothing.
-  private async reportFailures(key: CampaignKey, record: CampaignRecord, failures: readonly CardFailure[]): Promise<void> {
+  private async reportFailures(key: CampaignKey, record: CampaignRecord, pass: CardPass, retired: readonly string[]): Promise<void> {
     const { issues } = this.options;
-    if (issues === undefined) return;
+    if (issues === undefined || record.lifecycle === "archived") return;
+    const { pending, failed, draw } = pass;
     try {
-      if (failures.length === 0) {
-        if ((record.issues ?? []).some((issue) => issue.code !== "deliveryFailed")) await issues.clear(key, ["cardsFailed", "permissions", "channelMissing"]);
-        return;
+      // Close the previous incident before raising a failure on its replacement.
+      // Never infer recovery for cached or cooling siblings.
+      if (record.issues?.length && (retired.length || pass.confirmed.size)) {
+        await issues.resolvePanels(key, new Set([...retired, ...pass.confirmed]));
       }
-      if (record.lifecycle === "archived") return;
       for (const code of ["permissions", "channelMissing", "cardsFailed"] as const) {
-        const matching = failures.filter((failure) => failure.code === code);
-        if (matching.length > 0) await issues.raise(key, code, [...new Set(matching.map((failure) => failure.detail))].join(", "));
+        const matching = [...pending].filter(([, failure]) => failure.code === code && !awaitingCheck(failure)).map(([name]) => name);
+        if (matching.some((name) => failed.has(name))) {
+          draw.issuesRaised++;
+          await warningDraw.run(draw, () => issues.raise(key, code, matching.sort().join(", ")));
+        }
       }
     } catch (error) {
-      this.options.logger.error({ err: error, guildId: key.guildId, campaignId: key.campaignId }, "Campaign issue report failed");
+      panelLog(this.options.logger, "error", panelFailure(error), "Campaign issue report failed");
     }
   }
 
@@ -484,73 +561,104 @@ export class CampaignCardService implements CardRefresher {
   // the message is gone or the round/turn moved on. Returns the reference to
   // save, or null when nothing could be drawn (the failure is logged and the
   // next sync tries again).
-  private async place(card: DesiredCard, current: CardReference | undefined, verify = false, failureKey?: string, failures?: CardFailure[]): Promise<CardReference | null> {
-    const hash = hashOf(card.payload);
+  private async place(card: DesiredCard, current: CardReference | undefined, verify = false, pass?: CardPass, panel = "hub"): Promise<CardReference | null> {
     const { messages } = this.options;
-    if (failureKey !== undefined && !verify) {
-      const failedAt = this.failedAt.get(failureKey);
-      // Only a failure the organizer must fix (permissions, a deleted channel) is left alone for a while; a rate limit or a timeout is tried again at once.
-      if (failedAt !== undefined && failedAt.code !== "cardsFailed" && this.now() - failedAt.at < failureCooldownMs) {
-        failures?.push({ card: card.key, code: "cooling", detail: failedAt.detail });
-        return null;
-      }
+    const prior = pass?.pending.get(card.key);
+    const draw = pass?.draw;
+    const now = Date.now();
+    if (prior && !verify && prior.code !== "cardsFailed" && this.now() - prior.at < failureCooldownMs) {
+      if (draw) draw.cooling++;
+      return null;
     }
+    if (draw?.trigger === "retry" && prior?.writes && prior.retryAt !== undefined && now < prior.retryAt) return null;
+    const hash = hashOf(card.payload);
+    let checking = false;
+    const attempt = <T>(operation: "exists" | "edit" | "send", run: () => Promise<T>): Promise<T> => {
+      checking = operation === "exists";
+      return draw ? draw.attempt(panel, operation, run) : run();
+    };
+    const confirmed = (reference: CardReference): CardReference => {
+      if (pass?.pending.delete(card.key)) pass.confirmed.add(card.key);
+      return reference;
+    };
     try {
-      if (current !== undefined && current.channelId === card.channelId) {
-        if (current.epoch === card.epoch) {
-          if (current.renderedHash === hash) {
-            if (!verify || await messages.exists(current.channelId, current.messageId)) return current;
-          } else if ((this.options.logger.info({ card: card.key, epoch: card.epoch }, "Editing a campaign card"), await messages.edit(current.channelId, current.messageId, card.payload)) === "ok") {
-            return { ...current, renderedHash: hash };
-          }
+      if (current?.channelId === card.channelId && current.epoch === card.epoch) {
+        if (current.renderedHash === hash) {
+          // Cached draws neither consume retries nor resolve prior failures.
+          // A retry only probes the outstanding panels whose delay has elapsed.
+          const due = prior?.retryAt !== undefined && now >= prior.retryAt;
+          if (!verify && !due && (!prior || prior.code === "cardsFailed")) return current;
+          if (!verify && draw) draw.targetedChecks++;
+          if (await attempt("exists", () => messages.exists(current.channelId, current.messageId))) return confirmed(current);
+        } else if (await attempt("edit", () => messages.edit(current.channelId, current.messageId, card.payload)) === "ok") {
+          return confirmed({ ...current, renderedHash: hash });
         }
       }
-      const messageId = await messages.send(card.channelId, card.payload);
+      const messageId = await attempt("send", () => messages.send(card.channelId, card.payload));
       if (card.pin) await messages.pin(card.channelId, messageId).catch(() => undefined);
-      // The previous message's controls are obsolete: retire it best-effort.
       if (current !== undefined) {
         this.expectRemoval(current.messageId);
         await messages.remove(current.channelId, current.messageId).catch(() => undefined);
       }
-      if (failureKey !== undefined) this.failedAt.delete(failureKey);
-      return { channelId: card.channelId, messageId, renderedHash: hash, epoch: card.epoch };
+      return confirmed({ channelId: card.channelId, messageId, renderedHash: hash, epoch: card.epoch });
     } catch (error) {
-      this.options.logger.warn({ err: error, card: card.key }, "A campaign card could not be drawn");
+      if (!pass) {
+        panelLog(this.options.logger, "warn", panelFailure(error), "A campaign hub card could not be drawn");
+        return null;
+      }
       const code = classifyFailure(error);
-      const detail = card.key;
-      if (failureKey !== undefined) this.failedAt.set(failureKey, { at: this.now(), detail, code });
-      failures?.push({ card: card.key, code, detail });
+      pass.failed.add(card.key);
+      // An early Repair can prove recovery but cannot accelerate escalation.
+      if (checking && code === "cardsFailed" && prior?.retryAt !== undefined && now < prior.retryAt) return null;
+      pass.pending.set(card.key, {
+        code, at: this.now(),
+        checks: checking && code === "cardsFailed" ? (prior?.checks ?? 0) + 1 : 0,
+        writes: checking ? 0 : (prior?.writes ?? 0) + 1,
+      });
       return null;
     }
   }
 
-  private readonly failedAt = new Map<string, { at: number; detail: string; code: CampaignIssueCode }>();
+  private readonly unresolved = new Map<string, Map<string, CardFailure>>();
+  private readonly retries = new Map<string, { timer: NodeJS.Timeout; due: number }>();
 
-  // A card that could not be drawn because Discord was slow or limiting edits
-  // would stay stale (a panel still saying the DM is thinking) until the next
-  // click or the minute pass. It is tried again on its own, a little later each
-  // time, until it draws (the last delay repeats, up to maxRetries in all); the
-  // state it shows is always the saved one.
-  private readonly retries = new Map<string, { attempt: number; timer: NodeJS.Timeout | null }>();
-
-  private retryTransient(key: CampaignKey, failing: boolean): void {
+  // One timer per campaign, with independent deadlines for each panel. The
+  // queue rechecks ownership because a successful edit may race a fired timer.
+  private scheduleRetry(key: CampaignKey, { pending, draw }: CardPass, desired: readonly DesiredCard[] = []): void {
     const id = `${key.guildId}:${key.campaignId}`;
-    const waiting = this.retries.get(id);
-    if (!failing) {
-      if (waiting?.timer != null) clearTimeout(waiting.timer);
-      this.retries.delete(id);
-      return;
-    }
+    const now = Date.now();
     const delays = this.options.retryDelaysMs ?? [3_000, 8_000, 20_000, 45_000, 90_000];
-    const attempt = waiting?.attempt ?? 0;
-    const delay = delays[Math.min(attempt, delays.length - 1)];
-    if (waiting?.timer != null || delay === undefined || attempt >= maxRetries) return;
+    let due = Infinity;
+    let attempt = 0;
+    for (const card of desired) {
+      const failure = pending.get(card.key);
+      if (failure?.code !== "cardsFailed") continue;
+      const delay = failure.checks > 0 ? verificationDelays[failure.checks - 1]
+        : failure.writes <= maxRetries ? delays[Math.min(failure.writes, delays.length) - 1] : undefined;
+      if (delay === undefined) continue;
+      failure.retryAt ??= now + delay;
+      if (failure.retryAt < due) {
+        due = failure.retryAt;
+        attempt = failure.checks || failure.writes;
+      }
+    }
+    const waiting = this.retries.get(id);
+    if (waiting?.due === due) return;
+    if (waiting) clearTimeout(waiting.timer);
+    this.retries.delete(id);
+    if (!Number.isFinite(due)) return;
+    const parent = draw.redrawId;
+    const delay = Math.max(0, due - now);
+    draw.retryDelayMs = delay;
     const timer = setTimeout(() => {
-      this.retries.set(id, { attempt: attempt + 1, timer: null });
-      void this.sync(key).catch((error: unknown) => this.options.logger.error({ err: error, guildId: key.guildId, campaignId: key.campaignId }, "Campaign card retry failed"));
+      void this.queue.run(id, async () => {
+        if (this.retries.get(id)?.timer !== timer) return;
+        this.retries.delete(id);
+        await this.syncNow(key, false, false, "retry", attempt, parent);
+      }).catch((error: unknown) => panelLog(this.options.logger, "error", panelFailure(error), "Campaign card retry failed"));
     }, delay);
     timer.unref();
-    this.retries.set(id, { attempt, timer });
+    this.retries.set(id, { timer, due });
   }
 
   private now(): number {
@@ -600,8 +708,8 @@ const permissionCodes: readonly number[] = [RESTJSONErrorCodes.MissingPermission
 function classifyFailure(error: unknown): CampaignIssueCode {
   if (error instanceof DiscordAPIError) {
     const code = Number(error.code);
-    if (permissionCodes.includes(code)) return "permissions";
     if (code === Number(RESTJSONErrorCodes.UnknownChannel)) return "channelMissing";
+    if (permissionCodes.includes(code) || error.status === 403) return "permissions";
     return "cardsFailed";
   }
   return error instanceof Error && /missing (permissions|access)/i.test(error.message) ? "permissions" : "cardsFailed";

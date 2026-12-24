@@ -1490,11 +1490,11 @@ export const campaignZhTW = {
   "campaign.issue.short.deliveryFailed": "部分訊息無法送出（{detail}）",
   "campaign.issue.short.permissions": "缺少權限（{detail}）",
   "campaign.issue.short.channelMissing": "缺少頻道（{detail}）",
-  "campaign.issue.short.cardsFailed": "有面板無法繪製（{detail}）",
+  "campaign.issue.short.cardsFailed": "有面板無法確認或更新（{detail}）",
   "campaign.issue.notice.deliveryFailed": "{organizer} ⚠️ 多次嘗試後，部分訊息仍無法送到這張桌子（{detail}）。請檢查我在這裡的權限，然後在「管理」按下修復",
   "campaign.issue.notice.permissions": "{organizer} ⚠️ 我缺少維持這個團務面板所需的權限（{detail}）。請補上權限，然後在「管理」按下修復",
   "campaign.issue.notice.channelMissing": "{organizer} ⚠️ 這個團務的頻道不見了（{detail}）。請在「管理」按下修復重新建立",
-  "campaign.issue.notice.cardsFailed": "{organizer} ⚠️ 我無法繪製這個團務的部分面板（{detail}）。請在「管理」按下修復再試一次",
+  "campaign.issue.notice.cardsFailed": "{organizer} ⚠️ 我目前無法確認或更新部分面板（{detail}），面板可能仍在。我會自動重試。若稍後面板仍缺少或未更新，請在「管理」按下「修復」。",
   "campaign.manage.finished": "這個團務已經結束",
 
   "campaign.ability.str": "力量",

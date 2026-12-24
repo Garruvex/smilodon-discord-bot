@@ -52,7 +52,7 @@ export class DiscordMessageGateway implements CampaignMessageGateway {
       await channel.messages.edit(messageId, editOptions(payload));
       return "ok";
     } catch (error) {
-      if (error instanceof DiscordAPIError && missingCodes.includes(Number(error.code))) return "missing";
+      if (error instanceof DiscordAPIError && Number(error.code) === Number(RESTJSONErrorCodes.UnknownMessage)) return "missing";
       throw error;
     }
   }
@@ -63,7 +63,7 @@ export class DiscordMessageGateway implements CampaignMessageGateway {
       await (await this.channel(channelId)).messages.fetch({ message: messageId, force: true });
       return true;
     } catch (error) {
-      if (error instanceof DiscordAPIError && missingCodes.includes(Number(error.code))) return false;
+      if (error instanceof DiscordAPIError && Number(error.code) === Number(RESTJSONErrorCodes.UnknownMessage)) return false;
       throw error;
     }
   }

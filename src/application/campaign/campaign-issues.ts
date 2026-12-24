@@ -45,6 +45,23 @@ export class CampaignIssues {
     await this.change(key, (latest) => ({ ...latest, issues: (latest.issues ?? []).map((entry) => (entry.code === code ? { ...entry, notified: true } : entry)) }));
   }
 
+  // Preserve notification state for the rest of a mixed issue. Only an
+  // empty issue is closed, allowing the next incident to notify again.
+  public async resolvePanels(key: CampaignKey, resolved: ReadonlySet<string>): Promise<void> {
+    await this.change(key, (record) => {
+      let changed = false;
+      const issues = (record.issues ?? []).flatMap((issue) => {
+        if (issue.code === "deliveryFailed") return [issue];
+        const names = issue.detail.split(", ");
+        const remaining = names.filter((name) => !resolved.has(name));
+        if (remaining.length === names.length) return [issue];
+        changed = true;
+        return remaining.length ? [{ ...issue, detail: remaining.join(", ") }] : [];
+      });
+      return changed ? { ...record, issues } : record;
+    });
+  }
+
   public async clear(key: CampaignKey, codes: readonly CampaignIssueCode[]): Promise<void> {
     await this.change(key, (record) => {
       const issues = record.issues ?? [];

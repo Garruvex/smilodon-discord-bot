@@ -1,5 +1,6 @@
 import type { CampaignIssue, CampaignRecord } from "../../../application/campaign/ports/campaign-record.js";
 import { texts } from "../../../application/i18n/texts.js";
+import { warningDraw } from "./panel-diagnostics.js";
 import type { CampaignMessageGateway } from "./campaign-message-gateway.js";
 
 // Tells the organizer, once, that something needs them (an issue's first
@@ -14,7 +15,10 @@ export function organizerNotice(messages: CampaignMessageGateway): (record: Camp
     let lastError: unknown = new Error("The game has no channel to write in.");
     for (const channelId of places) {
       try {
-        await messages.post(channelId, content, [record.organizerId]);
+        const draw = warningDraw.getStore();
+        const post = (): Promise<string> => messages.post(channelId, content, [record.organizerId]);
+        if (draw) await draw.attempt(channelId === record.channels.partyPostId ? "party" : "adventure", "warning", post, issue.code);
+        else await post();
         return;
       } catch (error) {
         lastError = error;

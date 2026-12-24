@@ -122,6 +122,21 @@ describe("cards that cannot be drawn", () => {
 });
 
 describe("Repair", () => {
+  it("does not clear and re-notify a permission issue when Repair cannot read the same panel", async () => {
+    const t = await table();
+    const lobby = (await recordOf(t)).cards.lobby;
+    const exists = t.messages.exists.bind(t.messages);
+    t.messages.exists = (channel, id): Promise<boolean> => id === lobby?.messageId
+      ? Promise.reject(new Error("Missing Permissions")) : exists(channel, id);
+    await t.cards.reconcileAll();
+    expect(await t.setup.repair(t.key)).toMatchObject({ kind: "ok" });
+    expect((await recordOf(t)).issues).toMatchObject([{ code: "permissions", notified: true }]);
+    expect(t.messages.posts).toHaveLength(1);
+    t.messages.exists = exists;
+    await t.setup.repair(t.key);
+    expect((await recordOf(t)).issues).toEqual([]);
+  });
+
   it("sends the messages that were given up on, and clears that issue", async () => {
     const t = await table();
     await t.r.store.transaction(async (tx) => {
