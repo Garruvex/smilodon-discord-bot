@@ -215,7 +215,7 @@ export class CampaignSetupService {
       // cards.sync() re-tags the post from the record's current lifecycle
       // (and, for an active game, whether it's actually paused) every time it
       // runs, so provisioning needs no tag call of its own here.
-      await this.options.cards.sync(key);
+      await this.options.cards.sync(key, false, "provision");
       return { kind: "ok", record };
     });
   }
@@ -277,7 +277,8 @@ export class CampaignSetupService {
         break;
     }
     const requeued = await unitOfWork.transaction((tx) => tx.requeueFailedOutbox(key));
-    await issues?.clear(key, ["deliveryFailed", "permissions", "channelMissing"]);
+    const repaired = (["permissions", "channelMissing"] as const).filter((code) => !cards.hasUnresolvedPanel(key, code));
+    await issues?.clear(key, ["deliveryFailed", ...repaired]);
     // A private game's role grant is put right too; a failure there raises
     // the permissions issue again.
     await this.applyVisibility(key);

@@ -1,6 +1,7 @@
 import { Client, Events, GatewayIntentBits, MessageFlags, Partials, type Message } from "discord.js";
 import type { Logger } from "pino";
 
+import { observePanelResponse } from "../infrastructure/discord/campaign/panel-diagnostics.js";
 import type { ApplicationDependencies } from "./dependencies.js";
 import type { ApplicationConfiguration } from "../config/configuration.js";
 import type { ControlChannelService } from "../application/control-panel/control-channel-service.js";
@@ -429,6 +430,7 @@ export class Application {
 
     // Capture unexpected 429s as well as the proactive REST wait signal.
     this.client.rest.on("response", (request, response) => {
+      observePanelResponse(response.status, request.retries);
       if (response.status !== 429) return;
       this.rateLimitDiagnostics.observe({ kind: "response_429", method: request.method, path: request.path,
         waitMs: Number(response.headers.get("retry-after")) * 1000 });

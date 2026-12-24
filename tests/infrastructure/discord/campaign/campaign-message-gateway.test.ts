@@ -1,3 +1,4 @@
+import { DiscordAPIError } from "discord.js";
 import { describe, expect, it } from "vitest";
 
 import { applicationIcons } from "../../../../src/infrastructure/discord/campaign/campaign-icons.js";
@@ -44,5 +45,21 @@ describe("styled messages", () => {
     expect(sent[0]).toMatchObject({ content: "The wind drops.", embeds: [] });
     expect(embedOf(sent[1]).thumbnail).toBeUndefined();
     expect(embedOf(sent[1]).description).toBe("A chest.");
+  });
+});
+
+describe("panel existence", () => {
+  it("only treats Unknown Message as a deleted panel", async () => {
+    const apiError = (code: number): DiscordAPIError => new DiscordAPIError({ code, message: "mock" }, code, 404, "GET", "mock", {});
+    let error = apiError(10003);
+    const channel = {
+      isTextBased: (): boolean => true,
+      isDMBased: (): boolean => false,
+      messages: { fetch: (): Promise<never> => Promise.reject(error) },
+    };
+    const gateway = new DiscordMessageGateway({ channels: { fetch: () => Promise.resolve(channel) } } as never);
+    await expect(gateway.exists("c", "m")).rejects.toBe(error);
+    error = apiError(10008);
+    await expect(gateway.exists("c", "m")).resolves.toBe(false);
   });
 });
